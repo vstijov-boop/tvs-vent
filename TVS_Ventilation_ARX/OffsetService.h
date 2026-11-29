@@ -13,7 +13,9 @@
 
 namespace tvsOffsetService {
 enum Outcome { Applied,NoChange,Cancelled,Failed };
-struct Policy {double minimumStraightMm,minimumProjectionMm;Policy():minimumStraightMm(100),minimumProjectionMm(.1){}};
+// Lmin 0 (user 2026-11-29): the sloped piece is not required; shorter than DirectSnapMm -> the
+// two elbows are joined directly (tvsOffsetOperation::Plan::direct). TVS_OFFSET_POLICY (DEV) may raise it.
+struct Policy {double minimumStraightMm,minimumProjectionMm;Policy():minimumStraightMm(0),minimumProjectionMm(.1){}};
 inline Policy& policy(){static Policy p;return p;}
 inline bool& failNext(){static bool value=false;return value;}
 struct Snapshot {
@@ -326,18 +328,22 @@ inline Outcome write(const Snapshot& s,const tvsOffsetOperation::Request& reques
         if(!tx.append(raw,pending.members[role]))return Failed;
         members[role]=raw;
     }
+    if(!verified.direct){
     auto slope=makePipe(source,s,d.middle.first,d.middle.last,(d.middle.firstElevationMm+d.middle.lastElevationMm)/2/s.physical.factor);
     if(!slope)return Failed;
     TVS_Pipe* rawSlope=slope.release();
     if(!tx.append(rawSlope,pending.members[1]))return Failed;
     members[1]=rawSlope;
+    }
     auto exit=makePipe(source,s,verified.exitFirst,verified.exitLast,verified.acceptedElevation);
     if(!exit)return Failed;
     TVS_Pipe* rawExit=exit.release();
     if(!tx.append(rawExit,pending.output))return Failed;
     pending.residentOutput=rawExit;
-    const CString guid=tvsOffsetData::newGuid();if(guid.IsEmpty())return Failed;
-    for(int j=0;j<3;++j){tvsOffsetData::Record record;record.guid=guid;record.role=j;
+    // direct: two plain vertical elbows, no etaz record (no sloped member to file); they move,
+    // stretch and follow like any elbows.
+    const CString guid=verified.direct?CString():tvsOffsetData::newGuid();if(!verified.direct&&guid.IsEmpty())return Failed;
+    for(int j=0;j<3&&!verified.direct;++j){tvsOffsetData::Record record;record.guid=guid;record.role=j;
         for(int k=0;k<3;++k)record.members[k]=pending.members[k];
         record.rise=j==1?g.axis[2].z-g.axis[1].z:0;
         if(tvsOffsetData::write(members[j],record)!=Acad::eOk)return Failed;

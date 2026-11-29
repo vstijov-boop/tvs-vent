@@ -100,6 +100,7 @@ inline Outcome interact(const AcDbObjectId& source,tvsOffsetOperation::End end,d
     acutPrintf(L"\nEtaz: dva koljena Ri = %.0f, ugao %.1f\u00B0, %.0f x %.0f mm; kota %.0f -> %.0f mm, kosi dio L = %.0f mm.",
         request.ri,request.angleDegrees,snapshot.physical.a*snapshot.physical.factor,snapshot.physical.b*snapshot.physical.factor,
         snapshot.physical.elevation*snapshot.physical.factor,plan.acceptedElevation*snapshot.physical.factor,plan.geometry.straightLength);   // ri, L: mm already
+    if(plan.direct)acutPrintf(L"\nBez kosog dijela: koljena spojena direktno, kota je najmanja promjena za dva koljena (%.0f mm).",plan.acceptedElevation*snapshot.physical.factor);
     int answer;ACHAR value[32]=L"";
     {Preview preview;if(!preview.show(snapshot,plan))return Failed;
         acedInitGet(0,L"Primijeni Otkazi");answer=acedGetKword(L"\nPotvrda etaza [Primijeni/Otkazi] <Primijeni>: ",value);}   // N8: Enter after the dialog applies

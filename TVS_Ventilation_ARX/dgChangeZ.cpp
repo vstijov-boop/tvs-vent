@@ -138,8 +138,11 @@ void dgChangeZ::update() {
 			CString why;
 			if (evaluate(axis, angle, geometry, why)) {
 				feasible = true;
-				text.Format(L"Razlika kota %+.0f mm  ·  kosi dio %.0f mm  ·  dužina etaža u osnovi %.0f mm  ·  ugao %g°",
-					(axis - startZ) * f, geometry.straightLength, geometry.totalRun, angle);
+				if (geometry.straightLength <= 0)   // the two elbows joined directly (the level snaps to their rise)
+					text.Format(L"Razlika kota %+.0f mm  ·  bez kosog dijela, koljena spojena direktno  ·  dužina etaža u osnovi %.0f mm  ·  ugao %g°",
+						geometry.axis[3].z, geometry.totalRun, angle);
+				else text.Format(L"Razlika kota %+.0f mm  ·  kosi dio %.0f mm  ·  dužina etaža u osnovi %.0f mm  ·  ugao %g°",
+					geometry.axis[3].z, geometry.straightLength, geometry.totalRun, angle);
 			}
 			else text = L"Nije izvodljivo: " + why;
 			double rise = 0; CString w2;
@@ -216,7 +219,7 @@ void dgChangeZ::OnDrawItem(int id, LPDRAWITEMSTRUCT item) {
 	dc->SetTextColor(RGB(35, 35, 35)); CRect tr(xa - 60, yd - 15, xb + 60, yd); dc->DrawText(t, tr, DT_CENTER | DT_BOTTOM | DT_SINGLELINE);
 	// sloped piece: its length next to it
 	{ const CPoint m1 = Q((g.axis[1].s + g.axis[2].s) / 2, (g.axis[1].z + g.axis[2].z) / 2);
-	  t.Format(L"kosi %.0f mm", g.straightLength); dc->SetTextColor(RGB(20, 85, 155));
+	  if (g.straightLength > 0) t.Format(L"kosi %.0f mm", g.straightLength); else t = L"bez kosog dijela"; dc->SetTextColor(RGB(20, 85, 155));
 	  CRect sr(m1.x + 8 + int(B * k / 2), m1.y - 8, m1.x + 140, m1.y + 8); dc->DrawText(t, sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE); }
 	// axis levels at both ends
 	{ const double f = tvsUnits::factor(); dc->SetTextColor(RGB(20, 85, 155));

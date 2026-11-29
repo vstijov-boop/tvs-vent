@@ -21,8 +21,16 @@ struct Plan {
     tvsOffset::Result geometry;tvsOffsetAdapter::Result dto;
     tvsOffset::WorldPoint remainingFirst,remainingLast,exitFirst,exitLast;
     double acceptedElevation,angleDegrees;
-    Plan():status(Invalid),geometryStatus(tvsOffset::InvalidInput),acceptedElevation(0),angleDegrees(0){}
+    // direct: the two elbows joined without a sloped piece (user 2026-11-29: "nije nuzan taj
+    // kosi dio"); the level is the exact two-elbow rise, so acceptedElevation may differ from
+    // the request by at most DirectSnapMm * sin(angle) (reported by the caller).
+    bool direct;
+    Plan():status(Invalid),geometryStatus(tvsOffset::InvalidInput),acceptedElevation(0),angleDegrees(0),direct(false){}
 };
+// A sloped piece shorter than this is not made: the elbows are joined directly (mm).
+static const double DirectSnapMm=10;
+// The two-elbow rise (mm) exactly as tvsOffset::solve computes it.
+inline double twoElbowRise(double ri,double bend,double radians){const double r=ri+bend/2,half=std::sin(radians/2);return 2*((2*half*half)*r);}
 inline Plan prepare(const Snapshot& s,const Request& r){
     Plan p;
     if((s.end!=First&&s.end!=Last)||!tvsOffsetAdapter::finitePoint(s.first)||!tvsOffsetAdapter::finitePoint(s.last)
@@ -36,11 +44,17 @@ inline Plan prepare(const Snapshot& s,const Request& r){
     const double dx=q.x-fixed.x,dy=q.y-fixed.y,length=std::sqrt(dx*dx+dy*dy);
     if(!tvsOffset::finite(length)||length*s.factor<=.001)return p;
     if(std::fabs(r.elevation-s.elevation)*s.factor<=.001){p.status=NoChange;return p;}
-    const tvsOffset::Input input((r.elevation-s.elevation)*s.factor,s.a*s.factor,s.b*s.factor,
-        r.ri,r.angleDegrees*tvsOffset::pi()/180,r.minimumStraight);
-    tvsOffset::Policy policy;policy.minimumProjection=r.minimumProjection;
+    double rise=(r.elevation-s.elevation)*s.factor;
+    const double radians=r.angleDegrees*tvsOffset::pi()/180;
+    {   // direct: |rise| at most DirectSnapMm of sloped piece above (or 0.5 mm below) the two-elbow rise
+        const double two=twoElbowRise(r.ri,s.b*s.factor,radians),sn=std::sin(radians);
+        const double extra=std::fabs(rise)-two;
+        if(r.minimumStraight<=0&&tvsOffset::finite(two)&&sn>0&&extra>=-.5&&extra/sn<DirectSnapMm){rise=rise>0?two:-two;p.direct=true;}}
+    const tvsOffset::Input input(rise,s.a*s.factor,s.b*s.factor,
+        r.ri,radians,p.direct?0:r.minimumStraight);
+    tvsOffset::Policy policy;policy.minimumProjection=p.direct?0:r.minimumProjection;
     p.geometry=tvsOffset::solve(input,policy);p.geometryStatus=p.geometry.status;
-    if(!p.geometry.hasGeometry()||p.geometry.projectedLength<=0){p.status=UnsupportedGeometry;return p;}
+    if(!p.geometry.hasGeometry()||(!p.direct&&p.geometry.projectedLength<=0)){p.status=UnsupportedGeometry;return p;}
     if(length*s.factor-p.geometry.axis[1].s<1){p.status=TooShort;return p;}
     const double heading=std::atan2(dy,dx);
     p.dto=tvsOffsetAdapter::adapt(input,p.geometry,tvsOffsetAdapter::Placement(q,heading,s.factor,s.elevation*s.factor));
@@ -51,7 +65,7 @@ inline Plan prepare(const Snapshot& s,const Request& r){
     p.exitFirst=p.dto.outgoingFirst;
     p.exitLast=tvsOffset::WorldPoint(p.exitFirst.x+300*dx/length/s.factor,
         p.exitFirst.y+300*dy/length/s.factor,p.exitFirst.z);
-    p.acceptedElevation=r.elevation;p.angleDegrees=r.angleDegrees;p.status=Ready;return p;
+    p.acceptedElevation=p.direct?s.elevation+rise/s.factor:r.elevation;p.angleDegrees=r.angleDegrees;p.status=Ready;return p;
 }
 }
 #endif
