@@ -28,6 +28,8 @@ static std::wstring wide(const std::string& s){
  std::vector<wchar_t> out(n);MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,&out[0],n);return &out[0];
 }
 static std::wstring number(double x){wchar_t buf[80];swprintf_s(buf,L"%.9g",x);return buf;}
+// Prostor prije / poslije in the dialog: one decimal, cut toward s = 0 (never more room than drawn).
+static std::wstring windowNumber(double x){return number((x<0?std::ceil(x*10):std::floor(x*10))/10);}
 static bool readSegment(const AcDbObjectId& id,Segment& out){
  AcDbObjectPointer<TVS_Pipe> p(id,AcDb::kForRead);
  if(p.openStatus()!=Acad::eOk){acutPrintf(L"\nIzaberite pravi TVS kanal, bez XREF-a/bloka.");return false;}
@@ -109,7 +111,7 @@ struct Dialog {
   insulationProposed=tvsBypassUx::apply(memory,values,angle,side);
   if(values[1].empty())values[1]=L"0";if(values[2].empty())values[2]=L"0";   // no confirmation box: 0 = none, visible in the field
   proposeRadius();
-  Frame f=engine.frame(s,factor,r);if(known&&f.valid){values[8]=number(f.left);values[9]=number(f.right);}else values[8]=values[9]=L"";
+  Frame f=engine.frame(s,factor,r);if(known&&f.valid){values[8]=windowNumber(f.left);values[9]=windowNumber(f.right);}else values[8]=values[9]=L"";
  }
  // Ri from the active TVS radius mode (or Rc = 1.0 x B) for the selected duct; a value
  // the user typed in this dialog is never overwritten. Needs known units.
@@ -347,17 +349,17 @@ struct Dialog {
   {const double span=zr-zl;double step=50;for(double k:{50.0,100.0,200.0,250.0,500.0,1000.0}){step=k;if(span/k<=6)break;}
    for(double z=std::ceil(zl/step)*step;z<=zr;z+=step){const int y=py(z);line(plot.left,y,plot.right,y,RGB(236,239,242));
     text(dc,area.left+4,y-8,padL-8,16,L"z "+wide(displayNumber(z,0)),RGB(110,115,120),DT_RIGHT,smallFont);}}
+  // bodies: insulation (dotted), metal filled; obstacle grey; the axis dash-dot
+  for(const auto& c:view.profile)if(c.kind==PhysicalOutline&&c.insulation&&(c.member==7?options.obstacleInsulation>0:options.insulation>0))polygon(c,RGB(250,236,210),RGB(200,130,40),PS_DOT);
+  for(const auto& c:view.profile)if(c.kind==PhysicalOutline&&!c.insulation&&c.member<7)polygon(c,RGB(214,232,242),RGB(70,120,150),PS_SOLID);
+  for(const auto& c:view.profile)if(c.member==7&&!c.insulation)polygon(c,RGB(214,218,224),RGB(90,98,108),PS_SOLID);
+  for(const auto& c:view.profile)if(c.kind==AxisLine&&showAxes)polygon(c,CLR_INVALID,RGB(110,120,130),PS_DASHDOT);
   // protective envelope of the axis (perpendicular crossing): the axis never enters it
   if(square){HPEN pen=CreatePen(PS_DASH,1,RGB(200,130,40));HGDIOBJ op=SelectObject(dc,pen),ob=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
    const int r=(int)(envelope*scale);
    if(f.obstacleRound){const double R=f.obstacleWidth/2+envelope;Ellipse(dc,px(-R),py(f.obstacleZ+R),px(R),py(f.obstacleZ-R));}
    else RoundRect(dc,px(-f.obstacleWidth/2-envelope),py(f.obstacleZ+f.obstacleHeight/2+envelope),px(f.obstacleWidth/2+envelope),py(f.obstacleZ-f.obstacleHeight/2-envelope),2*r,2*r);
    SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(pen);}
-  // bodies: insulation (dotted), metal filled; obstacle grey; the axis dash-dot
-  for(const auto& c:view.profile)if(c.kind==PhysicalOutline&&c.insulation&&(c.member==7?options.obstacleInsulation>0:options.insulation>0))polygon(c,RGB(250,236,210),RGB(200,130,40),PS_DOT);
-  for(const auto& c:view.profile)if(c.kind==PhysicalOutline&&!c.insulation&&c.member<7)polygon(c,RGB(214,232,242),RGB(70,120,150),PS_SOLID);
-  for(const auto& c:view.profile)if(c.member==7&&!c.insulation)polygon(c,RGB(214,218,224),RGB(90,98,108),PS_SOLID);
-  for(const auto& c:view.profile)if(c.kind==AxisLine&&showAxes)polygon(c,CLR_INVALID,RGB(110,120,130),PS_DASHDOT);
   if(options.useFloor)line(plot.left,py(options.floor),plot.right,py(options.floor),RGB(130,50,170),PS_DASH);
   if(options.useCeiling)line(plot.left,py(options.ceiling),plot.right,py(options.ceiling),RGB(130,50,170),PS_DASH);
   text(dc,px(-f.obstacleWidth/2),py(f.obstacleZ)-9,px(f.obstacleWidth/2)-px(-f.obstacleWidth/2),18,L"Prepreka",RGB(60,66,74),DT_CENTER,bold);
@@ -367,8 +369,8 @@ struct Dialog {
    const int mx=(px(view.witnessBody.s)+px(view.witnessObstacle.s))/2,my=(py(view.witnessBody.z)+py(view.witnessObstacle.z))/2;
    text(dc,mx+6,my-9,170,18,L"min "+wide(displayNumber(view.gapLo,1))+L" mm",RGB(160,80,20),DT_LEFT,smallFont);}
   // passage axis elevation, D rail
-  const int yPass=py(view.zPass);line(area.left+4,yPass,plot.left,yPass,RGB(110,115,120),PS_DOT);
-  text(dc,area.left+2,yPass+1,padL,16,L"ose "+wide(displayNumber(view.zPass,0)),RGB(20,85,155),DT_LEFT,smallFont);
+  const int yPass=py(view.zPass),xEnd=px(view.axis.back().s);line(xEnd,yPass,area.right-4,yPass,RGB(110,115,120),PS_DOT);
+  text(dc,xEnd+6,yPass-16,area.right-xEnd-10,15,L"osa prolaza "+wide(displayNumber(view.zPass,0)),RGB(20,85,155),DT_LEFT,smallFont);
   // dimension rails: W (total) and C (middle) under the plot
   auto tick=[&](int a,int b){line(a-3,b+3,a+3,b-3,RGB(65,65,65));};
   const int wy=area.bottom-(int)(14*scaleY),cy=area.bottom-(int)(32*scaleY);
@@ -424,7 +426,7 @@ struct Dialog {
     if(id==100)self->riEdited=true;
     self->capture();self->invalidate();
     if(id==502){self->unitFromRecord=false;self->unitDefault=false;Frame f=self->engine.frame(self->snapshot,self->factor(),self->reverse);self->loading=true;
-     if(f.valid){SetDlgItemTextW(h,108,number(f.left).c_str());SetDlgItemTextW(h,109,number(f.right).c_str());}self->loading=false;
+     if(f.valid){SetDlgItemTextW(h,108,windowNumber(f.left).c_str());SetDlgItemTextW(h,109,windowNumber(f.right).c_str());}self->loading=false;
      self->proposeRadius();self->capture();self->source();}
     else if(id==100)self->source();
     return TRUE;}
