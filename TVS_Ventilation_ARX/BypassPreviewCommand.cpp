@@ -91,17 +91,23 @@ static double Options::* const fields[FieldCount]={&Options::ri,&Options::insula
 static const wchar_t* labels[FieldCount]={L"Unutrašnji radijus koljena Ri (mm)",L"Izolacija trase, mm *",L"Izolacija prepreke, mm *",L"Obavezan razmak, mm",L"Projektna rezerva, mm",
  L"Min. dužina kosog komada (mm)",L"Min. dužina srednjeg komada C (mm)",L"Min. projekcija, mm",L"Početak prozora s (mm)",L"Kraj prozora s (mm)",L"Donja granica Z, mm (opciono)",L"Gornja granica Z, mm (opciono)",
  L"Vrijeme, ms (max 10000)",L"Checker pozivi (max 128)",L"Ćelije (max 1000000)",L"Korak D, mm",L"Korak C, mm",L"Max. traženi D, mm",L"Nivoi D (max 128)",L"Prijedlozi C (max 16)",L"Položaji (max 16)",L"Seed solve (max 128)",L"Prijedlozi (max 2048)",L"Inset prozora, mm",L"Prag poboljšanja W, mm",L"Prag poboljšanja D, mm"};
+// Dialog after the user's mockup "Obilazak kanala" (2026-11-29): Novi kanal / Prepreka / Geometrija
+// prolaza, the limits row, the s-z section (filled bodies, protective envelope of the axis), a
+// coloured result line, key values and the table of pieces. Recomputed on every change (short
+// budget), "Pokušaj kraći prolaz" searches with the full budget. No confirmation checkbox: the
+// units are shown in the header, the only confirmation is Prihvati. Base layout 1204 x 720.
 struct Dialog {
  Snapshot snapshot;bool reverse,loading,unitFromRecord,unitDefault,advanced,showDimensions,showAxes,allEdges,canAccept;double scaleX,scaleY;Engine engine;View view;Options options;
- std::wstring values[FieldCount];int units,angle,side;bool confirmed;HWND window;HFONT font;
+ std::wstring values[FieldCount];int units,angle,side;HWND window;HFONT font,smallFont,bold;HBRUSH banner;int bannerState;
  // Per-document design settings (CDocData) and the TVS radius mode. Geometry, units,
  // window and Z limits always come from the newly selected objects.
  tvsBypassUx::Memory& memory;tvsBypassUx::RadiusSetting radiusSetting;bool riEdited,insulationProposed;std::wstring riSource;
- Dialog(const Snapshot& s,bool r,double factor,bool known,tvsBypassUx::Memory& remembered,const tvsBypassUx::RadiusSetting& radius,bool accept=false):snapshot(s),reverse(r),loading(true),unitFromRecord(known),unitDefault(false),advanced(false),showDimensions(true),showAxes(true),allEdges(false),canAccept(accept),scaleX(1),scaleY(1),units(known?(factor==1?0:factor==10?1:2):-1),angle(1),side(0),confirmed(false),window(NULL),font(NULL),
+ Dialog(const Snapshot& s,bool r,double factor,bool known,tvsBypassUx::Memory& remembered,const tvsBypassUx::RadiusSetting& radius,bool accept=false):snapshot(s),reverse(r),loading(true),unitFromRecord(known),unitDefault(false),advanced(false),showDimensions(true),showAxes(true),allEdges(false),canAccept(accept),scaleX(1),scaleY(1),units(known?(factor==1?0:factor==10?1:2):-1),angle(1),side(0),window(NULL),font(NULL),smallFont(NULL),bold(NULL),banner(NULL),bannerState(0),
   memory(remembered),radiusSetting(radius),riEdited(false),insulationProposed(false){
   for(int j=0;j<FieldCount;++j)values[j]=number(options.*fields[j]);
   values[1]=values[2]=L"";values[10]=values[11]=L"";
   insulationProposed=tvsBypassUx::apply(memory,values,angle,side);
+  if(values[1].empty())values[1]=L"0";if(values[2].empty())values[2]=L"0";   // no confirmation box: 0 = none, visible in the field
   proposeRadius();
   Frame f=engine.frame(s,factor,r);if(known&&f.valid){values[8]=number(f.left);values[9]=number(f.right);}else values[8]=values[9]=L"";
  }
@@ -114,83 +120,101 @@ struct Dialog {
   values[0]=number(p.ri);riSource=p.source;
   if(window){const bool was=loading;loading=true;SetDlgItemTextW(window,100,values[0].c_str());loading=was;}
  }
- ~Dialog(){if(font)DeleteObject(font);}
+ ~Dialog(){fonts(false);if(banner)DeleteObject(banner);}
+ void fonts(bool make){
+  if(font){DeleteObject(font);font=NULL;}if(smallFont){DeleteObject(smallFont);smallFont=NULL;}if(bold){DeleteObject(bold);bold=NULL;}
+  if(!make)return;const double k=(std::min)(scaleX,scaleY);
+  font=CreateFontW(-(int)(13*k),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+  smallFont=CreateFontW(-(int)(11*k),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+  bold=CreateFontW(-(int)(13*k),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+ }
  double factor()const{return units==0?1:units==1?10:units==2?1000:0;}
- HWND child(const wchar_t* klass,const wchar_t* text,DWORD style,int id,int x,int y,int w,int h){
+ HWND child(const wchar_t* klass,const wchar_t* text,DWORD style,int id,int x,int y,int w,int h,HFONT f=NULL){
   HWND c=CreateWindowExW(klass==std::wstring(L"EDIT")?WS_EX_CLIENTEDGE:0,klass,text,WS_CHILD|WS_VISIBLE|style,(int)(x*scaleX),(int)(y*scaleY),(int)(w*scaleX),(int)(h*scaleY),window,(HMENU)(INT_PTR)id,AfxGetInstanceHandle(),NULL);
-  SendMessage(c,WM_SETFONT,(WPARAM)font,TRUE);return c;
+  SendMessage(c,WM_SETFONT,(WPARAM)(f?f:font),TRUE);return c;
  }
  std::wstring text(int id){wchar_t value[512];GetDlgItemTextW(window,id,value,512);return value;}
+ static std::wstring mm(double v){return wide(displayNumber(v,0))+L" mm";}
+ // Values read from the drawing (group boxes) and the header line.
  void source(){
-  Frame f=engine.frame(snapshot,factor(),reverse);std::wostringstream t;
+  Frame f=engine.frame(snapshot,factor(),reverse);
   if(f.valid){
-   t<<L"TRASA ";if(f.routeRound)t<<L"Ø"<<f.width;else t<<f.width<<L" × "<<f.height;t<<L" mm, osa Z="<<f.z0<<L" mm     |     PREPREKA ";
-   if(f.obstacleRound)t<<L"Ø"<<f.obstacleWidth;else t<<f.obstacleWidth<<L" × "<<f.obstacleHeight;
-   t<<L" mm, osa Z="<<f.obstacleZ<<L" mm (iz objekata)";
-   if(f.crossingSine()<1)t<<L", ukrštanje "<<std::asin(f.crossingSine())*180/3.141592653589793<<L"° (razmak se traži kao razmak/sin u presjeku)";
-   t<<L"\r\n";
-   t<<L"Jedinice: "<<(unitFromRecord?L"TVS zapis crteža":unitDefault?L"TVS podrazumijevano mm (crtež nema zapis jedinica)":L"ručni izbor")<<L" — provjerite i potvrdite. s=0 je presjek osa; +s prati "<<(reverse?L"prvi":L"posljednji")<<L" kraj trase.\r\n";
-   t<<L"Sve mjere i fizičke kote ispod su u mm. Presjek nije uvećan po visini; crtačka ravan Z="<<f.origin.z<<L" jedinica.";
-   if(!riSource.empty())t<<L"   Ri: "<<riSource<<(riEdited?L" (ručno izmijenjen)":L"");
-   if(insulationProposed)t<<L"\r\nIzolacije i ostala podešavanja su PRIJEDLOG iz prethodnog unosa u ovom crtežu, ne podatak objekta — provjerite.";
-  }else t<<L"Izaberite jedinice crteža i unesite izolacije. Podaci iz objekata ostaju neizmijenjeni.\r\n"<<wide(f.reason);
-  SetDlgItemTextW(window,600,t.str().c_str());
+   SetDlgItemTextW(window,620,(f.routeRound?L"Ø"+wide(displayNumber(f.width,0)):wide(displayNumber(f.width,0))+L" × "+wide(displayNumber(f.height,0))).append(L" mm").c_str());
+   SetDlgItemTextW(window,621,mm(f.z0).c_str());
+   SetDlgItemTextW(window,623,(f.obstacleRound?L"Ø"+wide(displayNumber(f.obstacleWidth,0)):wide(displayNumber(f.obstacleWidth,0))+L" × "+wide(displayNumber(f.obstacleHeight,0))).append(L" mm").c_str());
+   SetDlgItemTextW(window,624,mm(f.obstacleZ).c_str());
+   std::wstring cross=f.crossingSine()<1?L"Ukrštanje "+wide(displayNumber(std::asin(f.crossingSine())*180/3.141592653589793,0))+L"° · razmak se traži kao razmak/sin u presjeku.":L"Upravno ukrštanje · razmak u presjeku je prostorni razmak.";
+   SetDlgItemTextW(window,625,cross.c_str());
+  }else{SetDlgItemTextW(window,620,L"—");SetDlgItemTextW(window,621,L"—");SetDlgItemTextW(window,623,L"—");SetDlgItemTextW(window,624,L"—");SetDlgItemTextW(window,625,wide(f.reason).c_str());}
+  std::wstring head=L"Fizičke mjere: mm · jedinice crteža: ";
+  head+=unitFromRecord?L"TVS zapis crteža":unitDefault?L"TVS podrazumijevano (mm)":L"ručni izbor";
+  SetDlgItemTextW(window,600,head.c_str());
+  std::wstring note;
+  if(!riSource.empty())note=L"Ri: "+riSource+(riEdited?L" (ručno izmijenjen)":L"")+L".";
+  if(insulationProposed)note+=L" Izolacije i podešavanja su prijedlog iz prethodnog unosa u ovom crtežu – provjerite.";
+  SetDlgItemTextW(window,601,note.c_str());
  }
- // Repaint only the section area, without erasing: keystrokes no longer flash the dialog.
- void redrawSection(){const SectionLayout layout=sectionLayout(scaleX,scaleY,showDimensions,advanced);
-  RECT area={layout.area.left,layout.area.top,layout.area.right,layout.area.bottom};InvalidateRect(window,&area,FALSE);}
- void invalidate(){const bool wasReady=view.ready;engine.invalidate();view=View();EnableWindow(GetDlgItem(window,701),FALSE);EnableWindow(GetDlgItem(window,703),FALSE);EnableWindow(GetDlgItem(window,704),FALSE);SetDlgItemTextW(window,800,L"Ulazi su promijenjeni. Rezultat ne važi; pokrenite računanje.");if(wasReady)redrawSection();}
+ // Layout pieces (base units).
+ RECT scaled(int x,int y,int w,int h)const{RECT r={(LONG)(x*scaleX),(LONG)(y*scaleY),(LONG)((x+w)*scaleX),(LONG)((y+h)*scaleY)};return r;}
+ RECT sectionArea()const{return scaled(12,276,1180,246);}
+ RECT resultArea()const{return scaled(12,570,1180,96);}
+ void redrawSection(){RECT a=sectionArea(),b=resultArea();InvalidateRect(window,&a,FALSE);InvalidateRect(window,&b,FALSE);}
+ void setBanner(int state,const std::wstring& value){bannerState=state;SetDlgItemTextW(window,800,value.c_str());InvalidateRect(GetDlgItem(window,800),NULL,TRUE);}
+ void buttons(){const bool ok=view.ready&&engine.ready();EnableWindow(GetDlgItem(window,701),ok);EnableWindow(GetDlgItem(window,703),ok);EnableWindow(GetDlgItem(window,704),canAccept&&ok);}
+ void invalidate(){const bool wasReady=view.ready;engine.invalidate();view=View();buttons();
+  setBanner(0,L"Ulazi su promijenjeni – računa se ponovo…");if(wasReady)redrawSection();
+  SetTimer(window,1,450,NULL);}   // live recompute after a short pause in typing
  void capture(){for(int j=0;j<FieldCount;++j)values[j]=text(100+j);
-  units=(int)SendDlgItemMessage(window,502,CB_GETCURSEL,0,0);angle=(int)SendDlgItemMessage(window,501,CB_GETCURSEL,0,0);side=(int)SendDlgItemMessage(window,500,CB_GETCURSEL,0,0);
-  confirmed=IsDlgButtonChecked(window,503)==BST_CHECKED;}
+  units=(int)SendDlgItemMessage(window,502,CB_GETCURSEL,0,0);angle=(int)SendDlgItemMessage(window,501,CB_GETCURSEL,0,0);
+  side=IsDlgButtonChecked(window,511)==BST_CHECKED?1:0;}
  bool parse(){capture();options=Options();
-  if(units<0||angle<0||side<0||!confirmed){SetDlgItemTextW(window,800,L"Izaberite jedinice i potvrdite izvore/ručne postavke.");return false;}
+  if(units<0||angle<0){setBanner(2,L"Izaberite jedinice crteža.");return false;}
   for(int j=0;j<FieldCount;++j){std::wstring value=values[j];
    if((j==10||j==11)&&value.empty())continue;
    for(auto& c:value)if(c==L',')c=L'.';
    wchar_t* end=NULL;double x=wcstod(value.c_str(),&end);
    if(value.empty()||end==value.c_str()||*end||!finite(x)){
-    std::wstring error=L"Nedostaje/nevažeće: ";error+=labels[j];error+=L". Nepoznato nije nula; za nultu izolaciju unesite 0.";
+    std::wstring error=L"Nedostaje / nevažeće: ";error+=labels[j];error+=L". Za nultu izolaciju unesite 0.";
     if(j==7||j>=12){advanced=true;CheckDlgButton(window,504,BST_CHECKED);fieldLayout();}
-    SetDlgItemTextW(window,800,error.c_str());SetFocus(GetDlgItem(window,100+j));return false;}
+    setBanner(2,error);return false;}
    options.*fields[j]=x;
   }
   options.confirmed=true;options.useFloor=!values[10].empty();options.useCeiling=!values[11].empty();options.angle=30+15*angle;options.above=side==1;
-  tvsBypassUx::store(memory,values,angle,side); // confirmed design settings of this document
+  tvsBypassUx::store(memory,values,angle,side); // design settings of this document
   return true;
  }
+ // improve = "Pokušaj kraći prolaz" (full time budget); live recompute stays short.
  void calculate(bool improve){
-  if(!parse()){std::wstring error=text(800);invalidate();SetDlgItemTextW(window,800,error.c_str());return;}
-  EnableWindow(GetDlgItem(window,700),FALSE);EnableWindow(GetDlgItem(window,702),FALSE);
-  SetDlgItemTextW(window,800,L"Računanje... Rok je kooperativan; aktivni checker poziv se ne prekida. Dijalog čeka završetak.");UpdateWindow(window);
+  KillTimer(window,1);
+  if(!parse()){engine.invalidate();view=View();buttons();redrawSection();return;}
+  if(!improve)options.timeMs=(std::min)(options.timeMs,1500.0);
+  EnableWindow(GetDlgItem(window,702),FALSE);
+  setBanner(3,improve?L"Traži se kraći prolaz…":L"Računa se…");UpdateWindow(window);
   struct WaitCursor {HCURSOR old;WaitCursor():old(SetCursor(LoadCursor(NULL,IDC_WAIT))){}~WaitCursor(){SetCursor(old);}} wait;
-  try{view=engine.calculate(snapshot,factor(),reverse,options,improve);
-   refreshResult();}
-  catch(...){invalidate();SetDlgItemTextW(window,800,L"Greška računanja. Nema DWG izmjena.");}
-  EnableWindow(GetDlgItem(window,700),TRUE);EnableWindow(GetDlgItem(window,702),TRUE);
-  EnableWindow(GetDlgItem(window,701),view.ready&&engine.ready());EnableWindow(GetDlgItem(window,703),view.ready&&engine.ready());EnableWindow(GetDlgItem(window,704),canAccept&&view.ready&&engine.ready());redrawSection();
+  try{view=engine.calculate(snapshot,factor(),reverse,options,improve);refreshResult();}
+  catch(...){engine.invalidate();view=View();setBanner(2,L"Greška računanja. Crtež nije mijenjan.");}
+  EnableWindow(GetDlgItem(window,702),TRUE);buttons();redrawSection();
+ }
+ std::wstring resultLine()const{
+  std::wstring t=L"Izvodljivo · prolaz "+std::wstring(options.above?L"iznad":L"ispod")+L" prepreke · najmanji razmak ";
+  t+=exactGap(view)?wide(displayNumber(view.gapLo,2))+L" mm":L"≥ "+wide(guaranteedGap(view));
+  t+=L" (zahtjev "+wide(displayNumber(options.clearance,0))+L" mm) · zahvat "+wide(displayNumber(view.W,0))+L" mm · otklon ose "+wide(displayNumber(view.D,0))+L" mm.";
+  return t;
  }
  void refreshResult(){
-  std::wstring value=advanced?wide(view.status)+L"\r\n"+wide(view.details):wide(summary(view,options));
-  if(!view.ready&&view.status.empty())value=L"Unesite podatke i pokrenite računanje. Rezultat još nije potvrđen.";
-  SetDlgItemTextW(window,800,value.c_str());
+  if(view.ready)setBanner(1,advanced?wide(view.status)+L"\r\n"+wide(view.details):resultLine());
+  else if(!view.status.empty())setBanner(2,L"Nema prolaza: "+wide(view.status)+(advanced?L"\r\n"+wide(view.details):L" Promijenite stranu, ugao, prostor ili minimalne dužine."));
+  else setBanner(0,L"Unesite podatke – rezultat se računa pri svakoj promjeni.");
  }
+ void place(int id,int x,int y,int w,int h,bool show=true){HWND c=GetDlgItem(window,id);if(!c)return;
+  SetWindowPos(c,NULL,(int)(x*scaleX),(int)(y*scaleY),(int)(w*scaleX),(int)(h*scaleY),SWP_NOZORDER|(show?SWP_SHOWWINDOW:SWP_HIDEWINDOW));}
+ // Advanced: the diagnostic budgets take the place of the result tables.
  void fieldLayout(){
-  const int basic[]={0,1,2,3,4,5,6,8,9,10,11};const int expert[]={7,12,13,14,15,16,17,18,19,20,21,22,23,24,25};
-  for(int j=0;j<FieldCount;++j){ShowWindow(GetDlgItem(window,100+j),SW_HIDE);ShowWindow(GetDlgItem(window,1000+j),SW_HIDE);}
-  const int* list=advanced?expert:basic;int n=advanced?15:11;
-  for(int i=0;i<n;++i){int j=list[i],x=12+(advanced?i/8*280:0),y=140+(advanced?i%8:i)*29;
-   int labelWidth=advanced?172:244,editX=advanced?174:250,editWidth=advanced?92:192;
-   SetWindowPos(GetDlgItem(window,1000+j),NULL,(int)(x*scaleX),(int)((y+3)*scaleY),(int)(labelWidth*scaleX),(int)(22*scaleY),SWP_NOZORDER|SWP_SHOWWINDOW);
-   SetWindowPos(GetDlgItem(window,100+j),NULL,(int)((x+editX)*scaleX),(int)(y*scaleY),(int)(editWidth*scaleX),(int)(24*scaleY),SWP_NOZORDER|SWP_SHOWWINDOW);
-  }
-  SetDlgItemTextW(window,601,advanced?L"Razvojni budžeti i numerička dijagnostika.\r\nSva polja ostaju aktivna i kada je ova grupa zatvorena.\r\nOtvorite Osnovne postavke za geometrijske ulaze.":L"Prozor: s=0 je presjek osa. Negativno je prije, pozitivno poslije.\r\nIzolacije morate unijeti (0 kada ih nema). Ostalo: ručno / predlog.\r\nGranice su apsolutne kote spoljnih gabarita; prazno = neaktivno.");
-  int left=advanced?590:470,width=1180-left;
-  auto move=[&](int id,int x,int y,int w,int h){SetWindowPos(GetDlgItem(window,id),NULL,(int)(x*scaleX),(int)(y*scaleY),(int)(w*scaleX),(int)(h*scaleY),SWP_NOZORDER);};
-  move(602,left,90,width,20);move(505,left,112,68,22);move(506,left+76,112,68,22);move(507,left+165,110,width-165,100);
-  move(800,left,556,width,109);move(603,left,675,width,34);move(601,12,480,left-30,68);move(503,12,576,left-30,25);
-  move(700,12,616,130,30);move(702,156,616,145,30);move(701,315,616,143,30);move(703,12,666,145,30);move(704,165,666,145,30);move(IDCANCEL,318,666,140,30);
-  InvalidateRect(window,NULL,TRUE);
+  const int expert[]={7,12,13,14,15,16,17,18,19,20,21,22,23,24,25};
+  for(int i=0;i<15;++i){const int j=expert[i],x=12+(i/5)*395,y=572+(i%5)*19;
+   place(1000+j,x,y+1,250,18,advanced);place(100+j,x+252,y,90,18,advanced);}
+  place(507,760,250,260,100,advanced);
+  RECT r=resultArea();InvalidateRect(window,&r,TRUE);refreshResult();
  }
  // Window size the user last chose (this AutoCAD session; UI geometry only, never drawing data),
  // in 96-dpi units (100 %): the same size on a laptop at 200 % and on a monitor at 100 %.
@@ -207,121 +231,195 @@ struct Dialog {
  void init(HWND h){window=h;const double k=dpiScale(h);
   RECT work;SystemParametersInfo(SPI_GETWORKAREA,0,&work,0);
   MONITORINFO monitor={};monitor.cbSize=sizeof(monitor);if(GetMonitorInfoW(MonitorFromWindow(GetParent(h),MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;
-  // Compact default (85 % of the 1220x760 base); resizable, and the chosen size is kept.
+  // Default 1060 x 740 (96 dpi); resizable, and the chosen size is kept.
   const LONG availableW=work.right-work.left-20,availableH=work.bottom-work.top-20;
-  const LONG width=(std::min)((LONG)((lastSize().cx>0?lastSize().cx:1040L)*k),availableW),height=(std::min)((LONG)((lastSize().cy>0?lastSize().cy:650L)*k),availableH);
+  const LONG width=(std::min)((LONG)((lastSize().cx>0?lastSize().cx:1060L)*k),availableW),height=(std::min)((LONG)((lastSize().cy>0?lastSize().cy:740L)*k),availableH);
   SetWindowPos(h,NULL,work.left+(work.right-work.left-width)/2,work.top+(work.bottom-work.top-height)/2,width,height,SWP_NOZORDER);
   build();
+  if(!view.ready)SetTimer(window,1,50,NULL);   // first result as soon as the dialog is shown (back from the preview: same candidate)
  }
  // Rebuild all controls for the current client size (initial show and after a resize).
- void rebuild(){capture();while(HWND c=GetWindow(window,GW_CHILD))DestroyWindow(c);if(font){DeleteObject(font);font=NULL;}build();InvalidateRect(window,NULL,TRUE);}
+ void rebuild(){capture();while(HWND c=GetWindow(window,GW_CHILD))DestroyWindow(c);build();InvalidateRect(window,NULL,TRUE);}
+ // label + edit + unit in one row of a group
+ void field(int j,const wchar_t* label,int x,int y,int labelW,int editW){
+  child(L"STATIC",label,0,1000+j,x,y+3,labelW,20);
+  child(L"EDIT",values[j].c_str(),ES_AUTOHSCROLL|ES_RIGHT|WS_TABSTOP,100+j,x+labelW,y,editW,23);
+  child(L"STATIC",L"mm",0,0,x+labelW+editW+5,y+3,30,20,smallFont);
+ }
  void build(){HWND h=window;loading=true;
-  RECT client;GetClientRect(h,&client);scaleX=client.right/1204.0;scaleY=client.bottom/720.0;
-  if(!font)font=CreateFontW(-(int)(13*(std::min)(scaleX,scaleY)),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
-  child(L"STATIC",L"",SS_LEFT,600,12,10,1180,75);source();
-  child(L"STATIC",L"Prolaz:",0,0,12,94,48,22);HWND c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,500,62,90,90,100);
-  SendMessage(c,CB_ADDSTRING,0,(LPARAM)L"Ispod");SendMessage(c,CB_ADDSTRING,0,(LPARAM)L"Iznad");SendMessage(c,CB_SETCURSEL,side,0);
-  child(L"STATIC",L"Ugao:",0,0,165,94,40,22);c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,501,205,90,70,100);
-  for(auto s:{L"30°",L"45°",L"60°"})SendMessage(c,CB_ADDSTRING,0,(LPARAM)s);SendMessage(c,CB_SETCURSEL,angle,0);
-  child(L"STATIC",L"Jedinice:",0,0,290,94,62,22);c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,502,355,90,100,110);
+  RECT client;GetClientRect(h,&client);scaleX=client.right/1204.0;scaleY=client.bottom/720.0;fonts(true);
+  child(L"STATIC",L"Obilazak kanala",0,0,12,8,300,22,bold);
+  child(L"STATIC",L"",SS_RIGHT,600,500,10,560,20,smallFont);
+  HWND c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,502,1110,6,82,100);
   for(auto s:{L"mm",L"cm",L"m"})SendMessage(c,CB_ADDSTRING,0,(LPARAM)s);if(units>=0)SendMessage(c,CB_SETCURSEL,units,0);
-  for(int j=0;j<FieldCount;++j){int col=j/13,row=j%13,x=12+col*280,y=128+row*29;
-   child(L"STATIC",labels[j],0,1000+j,x,y+3,172,22);child(L"EDIT",values[j].c_str(),ES_AUTOHSCROLL|WS_TABSTOP,100+j,x+174,y,92,24);}
-  child(L"STATIC",L"",0,601,12,480,550,68);
-  child(L"BUTTON",L"Potvrđujem jedinice i sve osnovne/napredne ulaze",BS_AUTOCHECKBOX|WS_TABSTOP,503,12,576,555,25);CheckDlgButton(h,503,confirmed?BST_CHECKED:BST_UNCHECKED);
-  child(L"BUTTON",L"Pronađi prolaz",BS_PUSHBUTTON|WS_TABSTOP,700,12,616,150,30);
-  child(L"BUTTON",L"Pokušaj kraći prolaz",BS_PUSHBUTTON|WS_TABSTOP,702,174,616,170,30);
-  child(L"BUTTON",L"Pregled u crtežu",BS_PUSHBUTTON|WS_TABSTOP,701,356,616,165,30);EnableWindow(GetDlgItem(h,701),view.ready&&engine.ready());
-  child(L"BUTTON",L"Umetni detalj…",BS_PUSHBUTTON|WS_TABSTOP,703,12,666,180,30);EnableWindow(GetDlgItem(h,703),view.ready&&engine.ready());
-  child(L"BUTTON",L"Prihvati obilazak",BS_PUSHBUTTON|WS_TABSTOP,704,165,666,145,30);EnableWindow(GetDlgItem(h,704),canAccept&&view.ready&&engine.ready());
-  if(!canAccept)ShowWindow(GetDlgItem(h,704),SW_HIDE); // TVS_BYPASS_PREVIEW never writes
-  child(L"BUTTON",L"Otkaži / zatvori",BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL,318,666,140,30);
-  child(L"BUTTON",L"Napredno / dijagnostika",BS_AUTOCHECKBOX|WS_TABSTOP,504,12,112,280,22);CheckDlgButton(h,504,advanced?BST_CHECKED:BST_UNCHECKED);
-  child(L"STATIC",L"Uzdužni presjek — fizičke kote, ista razmjera s/z",0,602,590,90,590,20);
-  child(L"BUTTON",L"Kote",BS_AUTOCHECKBOX|WS_TABSTOP,505,590,112,68,22);CheckDlgButton(h,505,showDimensions?BST_CHECKED:BST_UNCHECKED);
-  child(L"BUTTON",L"Ose",BS_AUTOCHECKBOX|WS_TABSTOP,506,666,112,68,22);CheckDlgButton(h,506,showAxes?BST_CHECKED:BST_UNCHECKED);
-  c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,507,755,110,425,100);
+  // Novi kanal
+  child(L"BUTTON",L"Novi kanal",BS_GROUPBOX,0,12,34,380,152,bold);
+  child(L"STATIC",L"A × B",0,0,26,60,130,20);child(L"STATIC",L"",0,620,160,60,220,20,bold);
+  child(L"STATIC",L"Kota ose",0,0,26,86,130,20);child(L"STATIC",L"",0,621,160,86,220,20,bold);
+  field(1,L"Izolacija",26,110,134,90);
+  child(L"STATIC",L"Ulaz / izlaz: ista kota, isti presjek. Obilazak se dodaje kao vertikalni otklon.",0,0,26,140,356,38,smallFont);
+  // Prepreka
+  child(L"BUTTON",L"Prepreka",BS_GROUPBOX,0,402,34,380,152,bold);
+  child(L"STATIC",L"Širina × visina",0,0,416,60,130,20);child(L"STATIC",L"",0,623,550,60,220,20,bold);
+  child(L"STATIC",L"Kota ose",0,0,416,86,130,20);child(L"STATIC",L"",0,624,550,86,220,20,bold);
+  field(2,L"Izolacija",416,110,134,90);
+  child(L"STATIC",L"",0,625,416,140,356,38,smallFont);
+  // Geometrija prolaza
+  child(L"BUTTON",L"Geometrija prolaza",BS_GROUPBOX,0,792,34,400,152,bold);
+  child(L"BUTTON",L"Ispod",BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,510,806,58,90,22);
+  child(L"BUTTON",L"Iznad",BS_AUTORADIOBUTTON,511,900,58,90,22);
+  CheckRadioButton(h,510,511,side==1?511:510);
+  child(L"STATIC",L"Ugao koljena",0,0,806,88,170,20);c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_GROUP,501,976,84,100,100);
+  for(auto s:{L"30°",L"45°",L"60°"})SendMessage(c,CB_ADDSTRING,0,(LPARAM)s);SendMessage(c,CB_SETCURSEL,angle,0);
+  field(0,L"Unutrašnji Ri",806,112,170,100);
+  field(3,L"Čisti razmak ≥",806,140,170,100);
+  // limits
+  field(8,L"Prostor prije",12,196,110,70);field(9,L"poslije",244,196,70,70);
+  field(5,L"Kosi komadi ≥",440,196,110,70);field(6,L"Srednji pravi ≥",668,196,120,70);
+  field(4,L"Projektna rezerva",12,224,140,70);field(10,L"Donja granica Z",270,224,125,80);field(11,L"Gornja granica Z",520,224,125,80);
+  child(L"STATIC",L"prazno = bez granice",0,0,780,227,160,20,smallFont);
+  child(L"STATIC",L"",0,601,900,190,292,60,smallFont);
+  // section
+  child(L"STATIC",L"Uzdužni vertikalni presjek s–z · jednaka skala osa",0,602,12,254,500,20,bold);
+  child(L"BUTTON",L"Kote",BS_AUTOCHECKBOX|WS_TABSTOP,505,1040,252,70,22);CheckDlgButton(h,505,showDimensions?BST_CHECKED:BST_UNCHECKED);
+  child(L"BUTTON",L"Ose",BS_AUTOCHECKBOX|WS_TABSTOP,506,1120,252,70,22);CheckDlgButton(h,506,showAxes?BST_CHECKED:BST_UNCHECKED);
+  c=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,507,760,250,260,100);
   SendMessage(c,CB_ADDSTRING,0,(LPARAM)L"Konture (dijagnostika, bez zaklanjanja)");
   SendMessage(c,CB_ADDSTRING,0,(LPARAM)L"Sve ivice — dijagnostika (bez zaklanjanja)");SendMessage(c,CB_SETCURSEL,allEdges?1:0,0);
-  child(L"EDIT",view.ready?(wide(view.status)+L"\r\n"+wide(view.details)).c_str():L"Rezultat nije izračunat. Nema trajnog upisa.",ES_MULTILINE|ES_READONLY|WS_VSCROLL,800,590,556,590,109);
-  child(L"STATIC",canAccept?L"DEV: Prihvati upisuje 7 TVS clanova i cuva krajnje prikljucke.\r\nPrikaz ne racuna tacnu vidljivost/zaklanjanje; detalj je odvojen staticki snimak.":L"DEV preview: staticki detalj je dostupan. Za trajni upis koristite TVS_BYPASS.\r\nPrikaz ne racuna tacnu vidljivost/zaklanjanje.",0,603,590,675,590,34);
-  fieldLayout();refreshResult();loading=false;
+  // result line, then the advanced fields (hidden) over the result tables
+  child(L"STATIC",L"",SS_LEFT,800,12,528,1180,38);
+  for(int j:{7,12,13,14,15,16,17,18,19,20,21,22,23,24,25}){child(L"STATIC",labels[j],0,1000+j,0,0,10,10,smallFont);child(L"EDIT",values[j].c_str(),ES_AUTOHSCROLL|ES_RIGHT|WS_TABSTOP,100+j,0,0,10,10,smallFont);}
+  // buttons
+  child(L"BUTTON",L"Napredno / dijagnostika",BS_AUTOCHECKBOX|WS_TABSTOP,504,12,680,200,22);CheckDlgButton(h,504,advanced?BST_CHECKED:BST_UNCHECKED);
+  child(L"BUTTON",L"Pokušaj kraći prolaz",BS_PUSHBUTTON|WS_TABSTOP,702,222,676,180,30);
+  child(L"BUTTON",L"Pregled u crtežu",BS_PUSHBUTTON|WS_TABSTOP,701,660,676,140,30);
+  child(L"BUTTON",L"Umetni detalj…",BS_PUSHBUTTON|WS_TABSTOP,703,808,676,130,30);
+  child(L"BUTTON",L"Prihvati obilazak",BS_PUSHBUTTON|WS_TABSTOP,704,946,676,140,30);
+  if(!canAccept)ShowWindow(GetDlgItem(h,704),SW_HIDE); // TVS_BYPASS_PREVIEW never writes
+  child(L"BUTTON",L"Otkaži",BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL,1094,676,98,30);
+  buttons();source();fieldLayout();loading=false;
  }
+ // ---- painting: section (filled bodies) and the result tables ----
  void paint(){
   PAINTSTRUCT ps;HDC screen=BeginPaint(window,&ps);
-  const SectionLayout layout=sectionLayout(scaleX,scaleY,showDimensions,advanced);
-  RECT area={layout.area.left,layout.area.top,layout.area.right,layout.area.bottom};
-  // Off-screen section, copied in one blit (falls back to direct drawing).
   RECT client;GetClientRect(window,&client);
   HDC dc=CreateCompatibleDC(screen);HBITMAP bitmap=dc?CreateCompatibleBitmap(screen,(std::max)(1L,client.right),(std::max)(1L,client.bottom)):NULL;
   if(!dc||!bitmap){if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);dc=screen;bitmap=NULL;}
   HGDIOBJ oldBitmap=bitmap?SelectObject(dc,bitmap):NULL;
-  FillRect(dc,&area,(HBRUSH)GetStockObject(WHITE_BRUSH));
   HGDIOBJ oldFont=SelectObject(dc,font);int oldBk=SetBkMode(dc,TRANSPARENT);COLORREF oldColor=GetTextColor(dc);
-  if(view.ready&&view.axis.size()==8){
-   RECT plot={layout.plot.left,layout.plot.top,layout.plot.right,layout.plot.bottom};
-   double sl=1e100,sr=-1e100,zl=1e100,zr=-1e100;
-   for(const auto& c:view.profile)for(const auto& p:c.points){sl=std::fmin(sl,p.s);sr=std::fmax(sr,p.s);zl=std::fmin(zl,p.z);zr=std::fmax(zr,p.z);}
-   if(options.useFloor)zl=std::fmin(zl,options.floor);if(options.useCeiling)zr=std::fmax(zr,options.ceiling);
-   double scale=std::fmin((plot.right-plot.left)/(sr-sl+1),(plot.bottom-plot.top)/(zr-zl+1));
-   double x=plot.left+(plot.right-plot.left-(sr-sl)*scale)/2,y=plot.top+(plot.bottom-plot.top-(zr-zl)*scale)/2;
-   auto px=[&](double s){return (int)(x+(s-sl)*scale);};auto py=[&](double z){return (int)(y+(zr-z)*scale);};
-   auto line=[&](int x1,int y1,int x2,int y2,COLORREF color,int style=PS_SOLID){HPEN p=CreatePen(style,1,color);HGDIOBJ old=SelectObject(dc,p);MoveToEx(dc,x1,y1,NULL);LineTo(dc,x2,y2);SelectObject(dc,old);DeleteObject(p);};
-   auto label=[&](int x1,int y1,int w,int h,const std::wstring& text,COLORREF color){RECT r={x1,y1,x1+w,y1+h};SetTextColor(dc,color);DrawTextW(dc,text.c_str(),(int)text.size(),&r,DT_CENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_VCENTER);};
-   for(const auto& c:view.profile){
-    if(c.kind==AxisLine&&!showAxes)continue;
-    if(c.member==9&&!showDimensions)continue;
-    COLORREF color=c.member==7?RGB(190,40,40):c.member==9?RGB(0,120,65):c.insulation?RGB(145,145,145):c.kind==AxisLine?RGB(110,110,110):RGB(20,85,155);
-    HPEN pen=CreatePen(c.kind==AxisLine?PS_DASHDOT:c.insulation?PS_DOT:PS_SOLID,1,color);HGDIOBJ old=SelectObject(dc,pen);
-    bool first=true;for(const auto& p:c.points){if(first)MoveToEx(dc,px(p.s),py(p.z),NULL);else LineTo(dc,px(p.s),py(p.z));first=false;}SelectObject(dc,old);DeleteObject(pen);
-   }
-   if(options.useFloor)line(px(sl),py(options.floor),px(sr),py(options.floor),RGB(130,50,170),PS_DASH);
-   if(options.useCeiling)line(px(sl),py(options.ceiling),px(sr),py(options.ceiling),RGB(130,50,170),PS_DASH);
-   if(showDimensions){
-    HPEN markerPen=CreatePen(PS_SOLID,1,RGB(0,120,65));HGDIOBJ previousPen=SelectObject(dc,markerPen),previousBrush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
-    for(const auto& point:{view.witnessBody,view.witnessObstacle})Ellipse(dc,px(point.s)-3,py(point.z)-3,px(point.s)+3,py(point.z)+3);
-    SelectObject(dc,previousBrush);SelectObject(dc,previousPen);DeleteObject(markerPen);
-    const int h=(int)(18*scaleY),cw=(area.right-area.left)/2;
-    label(area.left,area.top,cw,h,L"Početna osa Z="+wide(displayNumber(view.axis.front().z))+L" mm",RGB(20,85,155));
-    label(area.left+cw,area.top,cw,h,L"Završna osa Z="+wide(displayNumber(view.axis.back().z))+L" mm",RGB(20,85,155));
-    auto tick=[&](int a,int b){line(a-3,b-3,a+3,b+3,RGB(65,65,65));};
-    int wy=plot.bottom+(int)(18*scaleY),cy=plot.bottom+(int)(42*scaleY);
-    int l=px(view.axis.front().s),r=px(view.axis.back().s);line(l,wy,r,wy,RGB(65,65,65));tick(l,wy);tick(r,wy);
-    label(l,wy-h,r-l,h,L"Ukupni zahvat W="+wide(displayNumber(view.W))+L" mm",RGB(35,35,35));
-    l=px(view.axis[3].s);r=px(view.axis[4].s);line(l,cy,r,cy,RGB(65,65,65));tick(l,cy);tick(r,cy);
-    int labelWidth=(int)(320*scaleX);
-    label((std::max)((int)area.left,(std::min)((int)area.right-labelWidth,(l+r-labelWidth)/2)),cy-h,labelWidth,h,L"Srednji komad C="+wide(displayNumber(view.C))+L" mm",RGB(35,35,35));
-    int dx=area.left+(int)(15*scaleX);line(dx,py(view.axis.front().z),dx,py(view.zPass),RGB(65,65,65));tick(dx,py(view.axis.front().z));tick(dx,py(view.zPass));
-    // D label stays in its own left rail; no text is placed over the body.
-    std::wstring d=L"D="+wide(displayNumber(view.D));
-    LOGFONTW lf={};GetObjectW(font,sizeof(lf),&lf);lf.lfEscapement=900;lf.lfOrientation=900;HFONT vertical=CreateFontIndirectW(&lf);
-    HGDIOBJ old=SelectObject(dc,vertical);TextOutW(dc,dx-(int)(12*scaleX),(py(view.axis.front().z)+py(view.zPass))/2+(int)(30*scaleY),d.c_str(),(int)d.size());SelectObject(dc,old);DeleteObject(vertical);
-    auto notes=captions(view,options);
-    LOGFONTW noteSpec={};GetObjectW(font,sizeof(noteSpec),&noteSpec);noteSpec.lfHeight=-(int)(11*(std::min)(scaleX,scaleY));HFONT noteFont=CreateFontIndirectW(&noteSpec);HGDIOBJ previousFont=SelectObject(dc,noteFont);
-    for(unsigned j=0;j<notes.size();++j){COLORREF color=notes[j].color==1?RGB(190,40,40):notes[j].color==2?RGB(0,120,65):notes[j].color==3?RGB(130,50,170):RGB(45,45,45);
-     const auto& slot=layout.labels[4+j];label(slot.left,slot.top,slot.right-slot.left,slot.bottom-slot.top,wide(notes[j].text),color);}
-    SelectObject(dc,previousFont);DeleteObject(noteFont);
-   }
-  }
+  const RECT area=sectionArea(),results=resultArea();
+  paintSection(dc,area);
+  if(!advanced){FillRect(dc,&results,GetSysColorBrush(COLOR_BTNFACE));paintResults(dc,results);}
   SetTextColor(dc,oldColor);SetBkMode(dc,oldBk);SelectObject(dc,oldFont);
-  if(bitmap){BitBlt(screen,area.left,area.top,area.right-area.left,area.bottom-area.top,dc,area.left,area.top,SRCCOPY);SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);}
+  if(bitmap){BitBlt(screen,area.left,area.top,area.right-area.left,area.bottom-area.top,dc,area.left,area.top,SRCCOPY);
+   if(!advanced)BitBlt(screen,results.left,results.top,results.right-results.left,results.bottom-results.top,dc,results.left,results.top,SRCCOPY);
+   SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);}
   EndPaint(window,&ps);
+ }
+ void text(HDC dc,int x,int y,int w,int h,const std::wstring& t,COLORREF color,UINT align=DT_LEFT,HFONT f=NULL){
+  HGDIOBJ old=f?SelectObject(dc,f):NULL;RECT r={x,y,x+w,y+h};SetTextColor(dc,color);
+  DrawTextW(dc,t.c_str(),(int)t.size(),&r,align|DT_SINGLELINE|DT_END_ELLIPSIS|DT_VCENTER);if(old)SelectObject(dc,old);}
+ void paintSection(HDC dc,const RECT& area){
+  HBRUSH white=CreateSolidBrush(RGB(255,255,255));FillRect(dc,&area,white);DeleteObject(white);
+  HPEN frame=CreatePen(PS_SOLID,1,RGB(205,210,216));HGDIOBJ oldPen=SelectObject(dc,frame),oldBrush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
+  Rectangle(dc,area.left,area.top,area.right,area.bottom);SelectObject(dc,oldPen);DeleteObject(frame);SelectObject(dc,oldBrush);
+  if(!view.ready||view.axis.size()!=8){
+   text(dc,area.left,area.top,area.right-area.left,area.bottom-area.top,view.status.empty()?L"Presjek se prikazuje kada je prolaz izračunat.":L"Nema prolaza za ove ulaze.",RGB(120,120,120),DT_CENTER);return;}
+  const int padL=(int)(70*scaleX),padR=(int)(20*scaleX),padT=(int)(28*scaleY),padB=(int)((showDimensions?46:16)*scaleY);
+  RECT plot={area.left+padL,area.top+padT,area.right-padR,area.bottom-padB};
+  double sl=1e100,sr=-1e100,zl=1e100,zr=-1e100;
+  for(const auto& c:view.profile)for(const auto& p:c.points){sl=std::fmin(sl,p.s);sr=std::fmax(sr,p.s);zl=std::fmin(zl,p.z);zr=std::fmax(zr,p.z);}
+  const Frame& f=view.frame;const double envelope=options.obstacleInsulation+options.clearance+options.insulation+f.height/2;
+  const bool square=f.crossingSine()==1;
+  if(square){zl=std::fmin(zl,f.obstacleZ-f.obstacleHeight/2-envelope);zr=std::fmax(zr,f.obstacleZ+f.obstacleHeight/2+envelope);}
+  if(options.useFloor)zl=std::fmin(zl,options.floor);if(options.useCeiling)zr=std::fmax(zr,options.ceiling);
+  const double scale=std::fmin((plot.right-plot.left)/(sr-sl+1),(plot.bottom-plot.top)/(zr-zl+1));
+  const double x0=plot.left+(plot.right-plot.left-(sr-sl)*scale)/2,y0=plot.top+(plot.bottom-plot.top-(zr-zl)*scale)/2;
+  auto px=[&](double s){return (int)(x0+(s-sl)*scale);};auto py=[&](double z){return (int)(y0+(zr-z)*scale);};
+  auto line=[&](int x1,int y1,int x2,int y2,COLORREF color,int style=PS_SOLID){HPEN p=CreatePen(style,1,color);HGDIOBJ old=SelectObject(dc,p);MoveToEx(dc,x1,y1,NULL);LineTo(dc,x2,y2);SelectObject(dc,old);DeleteObject(p);};
+  auto polygon=[&](const Curve& c,COLORREF fill,COLORREF edge,int style){
+   std::vector<POINT> pts;for(const auto& p:c.points){POINT q={px(p.s),py(p.z)};pts.push_back(q);}if(pts.size()<2)return;
+   HPEN pen=CreatePen(style,1,edge);HBRUSH brush=fill==CLR_INVALID?NULL:CreateSolidBrush(fill);
+   HGDIOBJ op=SelectObject(dc,pen),ob=SelectObject(dc,brush?(HGDIOBJ)brush:GetStockObject(HOLLOW_BRUSH));
+   if(brush&&pts.size()>=3)Polygon(dc,&pts[0],(int)pts.size());else Polyline(dc,&pts[0],(int)pts.size());
+   SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(pen);if(brush)DeleteObject(brush);};
+  // horizontal grid / z labels
+  {const double span=zr-zl;double step=50;for(double k:{50.0,100.0,200.0,250.0,500.0,1000.0}){step=k;if(span/k<=6)break;}
+   for(double z=std::ceil(zl/step)*step;z<=zr;z+=step){const int y=py(z);line(plot.left,y,plot.right,y,RGB(236,239,242));
+    text(dc,area.left+4,y-8,padL-8,16,L"z "+wide(displayNumber(z,0)),RGB(110,115,120),DT_RIGHT,smallFont);}}
+  // protective envelope of the axis (perpendicular crossing): the axis never enters it
+  if(square){HPEN pen=CreatePen(PS_DASH,1,RGB(200,130,40));HGDIOBJ op=SelectObject(dc,pen),ob=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
+   const int r=(int)(envelope*scale);
+   if(f.obstacleRound){const double R=f.obstacleWidth/2+envelope;Ellipse(dc,px(-R),py(f.obstacleZ+R),px(R),py(f.obstacleZ-R));}
+   else RoundRect(dc,px(-f.obstacleWidth/2-envelope),py(f.obstacleZ+f.obstacleHeight/2+envelope),px(f.obstacleWidth/2+envelope),py(f.obstacleZ-f.obstacleHeight/2-envelope),2*r,2*r);
+   SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(pen);}
+  // bodies: insulation (dotted), metal filled; obstacle grey; the axis dash-dot
+  for(const auto& c:view.profile)if(c.kind==PhysicalOutline&&c.insulation&&(c.member==7?options.obstacleInsulation>0:options.insulation>0))polygon(c,RGB(250,236,210),RGB(200,130,40),PS_DOT);
+  for(const auto& c:view.profile)if(c.kind==PhysicalOutline&&!c.insulation&&c.member<7)polygon(c,RGB(214,232,242),RGB(70,120,150),PS_SOLID);
+  for(const auto& c:view.profile)if(c.member==7&&!c.insulation)polygon(c,RGB(214,218,224),RGB(90,98,108),PS_SOLID);
+  for(const auto& c:view.profile)if(c.kind==AxisLine&&showAxes)polygon(c,CLR_INVALID,RGB(110,120,130),PS_DASHDOT);
+  if(options.useFloor)line(plot.left,py(options.floor),plot.right,py(options.floor),RGB(130,50,170),PS_DASH);
+  if(options.useCeiling)line(plot.left,py(options.ceiling),plot.right,py(options.ceiling),RGB(130,50,170),PS_DASH);
+  text(dc,px(-f.obstacleWidth/2),py(f.obstacleZ)-9,px(f.obstacleWidth/2)-px(-f.obstacleWidth/2),18,L"Prepreka",RGB(60,66,74),DT_CENTER,bold);
+  if(!showDimensions)return;
+  // witness: the smallest gap
+  {HPEN pen=CreatePen(PS_SOLID,2,RGB(200,110,30));HGDIOBJ op=SelectObject(dc,pen);MoveToEx(dc,px(view.witnessBody.s),py(view.witnessBody.z),NULL);LineTo(dc,px(view.witnessObstacle.s),py(view.witnessObstacle.z));SelectObject(dc,op);DeleteObject(pen);
+   const int mx=(px(view.witnessBody.s)+px(view.witnessObstacle.s))/2,my=(py(view.witnessBody.z)+py(view.witnessObstacle.z))/2;
+   text(dc,mx+6,my-9,170,18,L"min "+wide(displayNumber(view.gapLo,1))+L" mm",RGB(160,80,20),DT_LEFT,smallFont);}
+  // passage axis elevation, D rail
+  const int yPass=py(view.zPass);line(area.left+4,yPass,plot.left,yPass,RGB(110,115,120),PS_DOT);
+  text(dc,area.left+2,yPass+1,padL,16,L"ose "+wide(displayNumber(view.zPass,0)),RGB(20,85,155),DT_LEFT,smallFont);
+  // dimension rails: W (total) and C (middle) under the plot
+  auto tick=[&](int a,int b){line(a-3,b+3,a+3,b-3,RGB(65,65,65));};
+  const int wy=area.bottom-(int)(14*scaleY),cy=area.bottom-(int)(32*scaleY);
+  int l=px(view.axis.front().s),r=px(view.axis.back().s);line(l,wy,r,wy,RGB(65,65,65));tick(l,wy);tick(r,wy);
+  text(dc,l,wy-15,r-l,14,L"zahvat W "+wide(displayNumber(view.W,0))+L" mm",RGB(35,35,35),DT_CENTER,smallFont);
+  l=px(view.axis[3].s);r=px(view.axis[4].s);line(l,cy,r,cy,RGB(65,65,65));tick(l,cy);tick(r,cy);
+  text(dc,(std::min)(l,r)-60,cy-15,std::abs(r-l)+120,14,L"H "+wide(displayNumber(view.C,0))+L" mm",RGB(35,35,35),DT_CENTER,smallFont);
+  // piece names at the slopes
+  for(int j=0;j<2;++j){const Vertex& a=view.axis[j==0?1:5];const Vertex& b=view.axis[j==0?2:6];
+   text(dc,(px(a.s)+px(b.s))/2-60,(py(a.z)+py(b.z))/2-22,120,16,(j==0?L"S1 ":L"S2 ")+wide(displayNumber(view.slopePhysical[j],0)),RGB(20,85,155),DT_CENTER,smallFont);}
+ }
+ double elbowLength()const{return (options.ri+view.frame.height/2)*options.angle*3.141592653589793/180;}
+ void paintResults(HDC dc,const RECT& a){
+  if(!view.ready){text(dc,a.left,a.top,a.right-a.left,24,L"Rezultat će se pojaviti ovdje.",RGB(120,120,120),DT_LEFT,smallFont);return;}
+  const int row=(int)(19*scaleY),half=(a.right-a.left)/2-(int)(10*scaleX);
+  const std::wstring left[][2]={{L"Kota ose prolaza",wide(displayNumber(view.zPass,1))+L" mm"},{L"Ukupni horizontalni zahvat",wide(displayNumber(view.W,1))+L" mm"},
+   {L"Najmanji ostvareni razmak",exactGap(view)?wide(displayNumber(view.gapLo,2))+L" mm":L"≥ "+wide(guaranteedGap(view))},
+   {L"Otklon ose D",wide(displayNumber(view.D,1))+L" mm"},{L"Kritični član",wide(memberName(view.criticalRole))}};
+  for(int k=0;k<5;++k){text(dc,a.left,a.top+k*row,half-160,row,left[k][0],RGB(60,64,70),DT_LEFT,smallFont);
+   text(dc,a.left+half-170,a.top+k*row,170,row,left[k][1],RGB(20,24,30),DT_RIGHT,bold);}
+  const int x=a.left+half+(int)(20*scaleX),w=a.right-x,c1=(int)(w*0.46),c2=(int)(w*0.27);
+  HBRUSH head=CreateSolidBrush(RGB(228,232,236));RECT hr={x,a.top,a.right,a.top+row};FillRect(dc,&hr,head);DeleteObject(head);
+  text(dc,x+6,a.top,c1,row,L"Komad",RGB(40,44,50),DT_LEFT,bold);text(dc,x+c1,a.top,c2,row,L"Fizička dužina",RGB(40,44,50),DT_RIGHT,bold);text(dc,x+c1+c2,a.top,w-c1-c2-6,row,L"XY projekcija",RGB(40,44,50),DT_RIGHT,bold);
+  const std::wstring rows[][3]={{L"Koljeno K1–K4 · svako",wide(displayNumber(elbowLength(),1))+L" mm",L"—"},
+   {L"Kosi komad S1",wide(displayNumber(view.slopePhysical[0],1))+L" mm",wide(displayNumber(view.slopeProjected[0],1))+L" mm"},
+   {L"Srednji pravi H",wide(displayNumber(view.C,1))+L" mm",wide(displayNumber(view.C,1))+L" mm"},
+   {L"Kosi komad S2",wide(displayNumber(view.slopePhysical[1],1))+L" mm",wide(displayNumber(view.slopeProjected[1],1))+L" mm"}};
+  for(int k=0;k<4;++k){const int y=a.top+(k+1)*row;text(dc,x+6,y,c1,row,rows[k][0],RGB(40,44,50),DT_LEFT,smallFont);
+   text(dc,x+c1,y,c2,row,rows[k][1],RGB(20,24,30),DT_RIGHT,smallFont);text(dc,x+c1+c2,y,w-c1-c2-6,row,rows[k][2],RGB(20,24,30),DT_RIGHT,smallFont);}
  }
  static INT_PTR CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
   Dialog* self=(Dialog*)GetWindowLongPtr(h,DWLP_USER);
   if(m==WM_INITDIALOG){self=(Dialog*)l;SetWindowLongPtr(h,DWLP_USER,l);self->init(h);return TRUE;}
   if(!self)return FALSE;
   if(m==WM_PAINT){self->paint();return TRUE;}
-  if(m==WM_CLOSE){EndDialog(h,IDCANCEL);return TRUE;}
-  if(m==WM_GETMINMAXINFO){MINMAXINFO* mm=(MINMAXINFO*)l;const double k=dpiScale(h);mm->ptMinTrackSize.x=(LONG)(820*k);mm->ptMinTrackSize.y=(LONG)(520*k);return TRUE;}
+  if(m==WM_CLOSE){KillTimer(h,1);EndDialog(h,IDCANCEL);return TRUE;}
+  if(m==WM_TIMER&&w==1){KillTimer(h,1);self->calculate(false);return TRUE;}
+  if(m==WM_CTLCOLORSTATIC&&GetDlgCtrlID((HWND)l)==800){   // result line: green / red / grey / blue
+   const COLORREF back[]={RGB(236,238,241),RGB(229,243,234),RGB(250,232,230),RGB(232,239,248)},fore[]={RGB(80,86,94),RGB(22,100,52),RGB(160,40,30),RGB(30,70,130)};
+   const int s=self->bannerState<0||self->bannerState>3?0:self->bannerState;
+   if(self->banner)DeleteObject(self->banner);self->banner=CreateSolidBrush(back[s]);
+   SetBkColor((HDC)w,back[s]);SetTextColor((HDC)w,fore[s]);return (INT_PTR)self->banner;}
+  if(m==WM_GETMINMAXINFO){MINMAXINFO* mm=(MINMAXINFO*)l;const double k=dpiScale(h);mm->ptMinTrackSize.x=(LONG)(900*k);mm->ptMinTrackSize.y=(LONG)(620*k);return TRUE;}
   if(m==0x02E0&&self){   // WM_DPICHANGED: moved to a monitor with another scale (laptop <-> external monitor)
    const RECT* r=(const RECT*)l;SetWindowPos(h,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
    self->rebuild();return TRUE;}
   if(m==WM_EXITSIZEMOVE){RECT r;GetWindowRect(h,&r);const double k=dpiScale(h);SIZE now={(LONG)((r.right-r.left)/k),(LONG)((r.bottom-r.top)/k)};SIZE& last=lastSize();
    RECT c;GetClientRect(h,&c);if(std::fabs(c.right/1204.0-self->scaleX)>1e-3||std::fabs(c.bottom/720.0-self->scaleY)>1e-3){last=now;self->rebuild();}return TRUE;}
   if(m==WM_COMMAND){int id=LOWORD(w),code=HIWORD(w);
-   if(id==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
-   if(id==IDOK)return TRUE; // No accidental Enter-based insertion or calculation.
+   if(id==IDCANCEL){KillTimer(h,1);EndDialog(h,IDCANCEL);return TRUE;}
+   if(id==IDOK)return TRUE; // No accidental Enter-based insertion.
    if(!self->loading&&tvsBypassUx::invalidatesResult(id,code)){
     if(id==100)self->riEdited=true;
     self->capture();self->invalidate();
@@ -330,17 +428,17 @@ struct Dialog {
      self->proposeRadius();self->capture();self->source();}
     else if(id==100)self->source();
     return TRUE;}
-   if(id==504&&code==BN_CLICKED){self->advanced=IsDlgButtonChecked(h,504)==BST_CHECKED;self->fieldLayout();self->refreshResult();return TRUE;}
+   if(id==504&&code==BN_CLICKED){self->advanced=IsDlgButtonChecked(h,504)==BST_CHECKED;self->fieldLayout();return TRUE;}
    if((id==505||id==506)&&code==BN_CLICKED){self->showDimensions=IsDlgButtonChecked(h,505)==BST_CHECKED;self->showAxes=IsDlgButtonChecked(h,506)==BST_CHECKED;self->redrawSection();return TRUE;}
    if(id==507&&code==CBN_SELCHANGE){self->allEdges=SendDlgItemMessage(h,507,CB_GETCURSEL,0,0)==1;return TRUE;}
-   if(id==700||id==702){self->calculate(id==702);return TRUE;}
-   if((id==701||id==703||(id==704&&self->canAccept))&&self->view.ready&&self->engine.ready()){self->capture();EndDialog(h,id);return TRUE;}
+   if(id==702){self->calculate(true);return TRUE;}
+   if((id==701||id==703||(id==704&&self->canAccept))&&self->view.ready&&self->engine.ready()){KillTimer(h,1);self->capture();EndDialog(h,id);return TRUE;}
   }return FALSE;
  }
  INT_PTR show(HWND owner){
-  const wchar_t title[]=L"TVS — Obilazak kanala (DEV)";
+  const wchar_t title[]=L"TVS — Obilazak kanala";
   std::vector<WORD> buffer((sizeof(DLGTEMPLATE)+sizeof(title)+8)/2,0);
-  DLGTEMPLATE t={};t.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|DS_MODALFRAME;t.cx=780;t.cy=460;
+  DLGTEMPLATE t={};t.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|DS_MODALFRAME;t.cx=780;t.cy=500;
   memcpy(&buffer[0],&t,sizeof(t));BYTE* p=(BYTE*)&buffer[0]+sizeof(t);p+=4;memcpy(p,title,sizeof(title));
   return DialogBoxIndirectParamW(AfxGetInstanceHandle(),(DLGTEMPLATE*)&buffer[0],owner,proc,(LPARAM)this);
  }

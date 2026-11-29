@@ -39,7 +39,7 @@ int main(){
  // Invalidation: numeric/side/angle/units/confirm do; display controls never.
  for(int id=100;id<126;++id){assert(invalidatesResult(id,kEnChange));assert(!invalidatesResult(id,0x0100));}
  for(int id:{500,501,502})assert(invalidatesResult(id,kCbnSelChange));
- assert(invalidatesResult(503,kBnClicked));
+ assert(invalidatesResult(503,kBnClicked)&&invalidatesResult(510,kBnClicked)&&invalidatesResult(511,kBnClicked));
  for(int id:{504,505,506})assert(!invalidatesResult(id,kBnClicked));
  assert(!invalidatesResult(507,kCbnSelChange)&&!invalidatesResult(700,kBnClicked));
  // Preview answers: Enter -> dialog, Esc -> cancel, Prihvati only when accepting.
@@ -85,6 +85,10 @@ int main(){
         self.assertIn('canAccept?L"Prihvati Dijalog Odustani":L"Dijalog Odustani"',run)
         # Detail -> dialog keeps the same candidate in accepting flows.
         self.assertRegex(run,r"(?s)if\(action==703\)\{.*?if\(permanent\)continue;")
+        # 2026-11-29 (user's mockup): live recompute, no confirmation box, result line, tables
+        self.assertNotIn('Potvrđujem jedinice',src);self.assertIn('if(m==WM_TIMER&&w==1){KillTimer(h,1);self->calculate(false);return TRUE;}',src)
+        self.assertIn('L"Pokušaj kraći prolaz"',src);self.assertIn('options.timeMs=(std::min)(options.timeMs,1500.0);',src)
+        for t in ['L"Novi kanal"','L"Prepreka"','L"Geometrija prolaza"','L"Koljeno K1–K4 · svako"','L"Kosi komad S1"','L"Srednji pravi H"']:self.assertIn(t,src)
 
     def test_existing_detail_command(self):
         src=DIALOG.read_text(encoding='utf-8-sig')

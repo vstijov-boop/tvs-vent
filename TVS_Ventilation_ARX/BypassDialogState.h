@@ -50,11 +50,11 @@ inline RadiusProposal radius(const RadiusSetting& s,double heightMm,double facto
 // Which control changes invalidate the computed candidate. Numeric inputs,
 // pass side, angle, units and the confirmation do; display controls do not.
 static const int kBnClicked=0,kCbnSelChange=1,kEnChange=0x0300;
-enum Control {FirstEdit=100,Side=500,Angle=501,Units=502,Confirm=503,Advanced=504,Dimensions=505,Axes=506,EdgeMode=507};
+enum Control {FirstEdit=100,Side=500,Angle=501,Units=502,Confirm=503,Advanced=504,Dimensions=505,Axes=506,EdgeMode=507,SideBelow=510,SideAbove=511};
 inline bool invalidatesResult(int id,int code){
     if(id>=FirstEdit&&id<FirstEdit+FieldCount)return code==kEnChange;
     if(id==Side||id==Angle||id==Units)return code==kCbnSelChange;
-    if(id==Confirm)return code==kBnClicked;
+    if(id==Confirm||id==SideBelow||id==SideAbove)return code==kBnClicked;   // Ispod / Iznad (2026-11-29: radio buttons)
     return false;
 }
 
