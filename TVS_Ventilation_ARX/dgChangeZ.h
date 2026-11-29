@@ -43,6 +43,8 @@ public:
 	double height;                // duct height for top / bottom (drawing units); 0 = axis only
 	// Plan for the new axis level and angle: true + geometry (mm), or false + reason.
 	std::function<bool(double next, double angle, tvsOffset::Result& g, CString& why)> evaluate;
+	// Smallest level change (mm) with the two elbows of this angle only (hint in the result line).
+	std::function<bool(double angle, double& rise, CString& why)> minimum;
 
 protected:
 	virtual void DoDataExchange(CDataExchange *pDX);
@@ -51,11 +53,15 @@ protected:
 	afx_msg LRESULT OnAcadKeepFocus(WPARAM, LPARAM);
 	afx_msg void OnChanged();
 	afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
+	afx_msg void OnReference();
+	afx_msg HBRUSH OnCtlColor(CDC* dc, CWnd* wnd, UINT what);
 	int reference() const;
 	bool read(double& axis, double& angle) const;
 	void update();
 	bool ready;
 	bool feasible;
+	int lastRef;              // reference of the value in the field (radio switch keeps the new axis)
+	CBrush okBrush, failBrush;
 	tvsOffset::Result geometry;
 
 	DECLARE_MESSAGE_MAP()

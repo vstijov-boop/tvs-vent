@@ -62,6 +62,14 @@ inline bool evaluate(const tvsOffsetService::Snapshot& snapshot,double next,doub
     else why=errorText(p.geometryStatus);
     return false;
 }
+// Smallest level change (mm) with only the two elbows of this angle and the shortest sloped piece:
+// 2 R (1 - cos a) + Lmin sin a, R = axis radius from the same plan (user 29. 11.: dialog hint).
+inline bool minimumRise(const tvsOffsetService::Snapshot& snapshot,double angle,double& rise,CString& why){
+    tvsOffset::Result g;const double away=100000.0/(snapshot.physical.factor>0?snapshot.physical.factor:1);
+    if(!evaluate(snapshot,snapshot.physical.elevation+away,angle,g,why))return false;
+    const double a=angle*tvsOffset::pi()/180;
+    rise=2*g.radius*(1-std::cos(a))+integrationPolicy().minimumStraightMm*std::sin(a);return true;
+}
 // Input acquisition is separate from the service. Only the drawing adapter may
 // update the active drawing continuation and its globals, after Applied.
 inline Outcome interact(const AcDbObjectId& source,tvsOffsetOperation::End end,double defaultAngle,tvsOffsetService::Commit& output){
@@ -70,6 +78,7 @@ inline Outcome interact(const AcDbObjectId& source,tvsOffsetOperation::End end,d
     dg.height=snapshot.physical.b;   // vrh / dno of this duct (round: the diameter)
     // the dialog shows at once what TVS_OFFSET would write for its values (same plan)
     dg.evaluate=[&](double next,double angle,tvsOffset::Result& g,CString& why)->bool{return evaluate(snapshot,next,angle,g,why);};
+    dg.minimum=[&](double a,double& rise,CString& why)->bool{return minimumRise(snapshot,a,rise,why);};
     if(dg.DoModal()!=IDOK)return Cancelled;
     if(!tvsOffset::finite(dg.startZ)||std::fabs(dg.startZ-snapshot.physical.elevation)*snapshot.physical.factor>.001){
         tvsOffsetService::reject(L"Pocetna apsolutna kota mora odgovarati izabranom kanalu.");return Failed;}
@@ -146,6 +155,7 @@ inline Outcome dialogTo(TVS_Pipe*& current,double proposed,double angle,double& 
     tvsOffsetService::Snapshot snapshot;if(!tvsOffsetService::capture(current->objectId(),tvsOffsetOperation::Last,snapshot))return Failed;
     dgChangeZ dg;dg.startZ=snapshot.physical.elevation;dg.nextZ=proposed;dg.Axis=angle;dg.height=snapshot.physical.b;
     dg.evaluate=[&](double next,double a,tvsOffset::Result& g,CString& why)->bool{return evaluate(snapshot,next,a,g,why);};
+    dg.minimum=[&](double a,double& rise,CString& why)->bool{return minimumRise(snapshot,a,rise,why);};
     if(dg.DoModal()!=IDOK)return Cancelled;
     return executeTo(current,dg.nextZ,dg.Axis,acceptedElevation,acceptedAngle);
 }
