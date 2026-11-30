@@ -54,7 +54,9 @@ Status read(const AcDbObject* object,Record& out){
 }
 Acad::ErrorStatus write(AcDbObject* object,const Record& r){
     if(!object||!object->isWriteEnabled()||r.guid.IsEmpty())return Acad::eInvalidInput;
-    Acad::ErrorStatus es=object->createExtensionDictionary();if(es!=Acad::eOk)return es;
+    // eAlreadyInDb: the object has its dictionary (a COPY clone: the record is cloned with it) -
+    // before 2026-11-30 this failed every COPY of an etaz ("COPY podaci nisu završeni").
+    Acad::ErrorStatus es=object->createExtensionDictionary();if(es!=Acad::eOk&&es!=Acad::eAlreadyInDb)return es;
     AcDbTransactionManager* manager=object->database()->transactionManager();
     bool managed=manager&&manager->numActiveTransactions()>0;AcDbObject* raw=NULL;
     AcDbDictionary* dict=NULL;
@@ -231,15 +233,28 @@ bool physicalLength(const AcDbObject* o,double projected,double& physical){
     Status integrity=quantityStatus(o);if(integrity==Corrupt||integrity==UnsupportedVersion){acutPrintf(L"\nTVS OFFSET: neispravno članstvo (%s).",statusText(integrity));return false;}
     double h=r.rise/tvsUnits::factor(o);return tvsOffsetRecordRules::physical(projected,h,physical);
 }
+// A copy that cannot be a working assembly becomes plain TVS elements: the etaz / obilazak
+// records are taken off the clone (user 2026-11-30: COPY / copy to another DWG must work).
+static Acad::ErrorStatus strip(AcDbObject* o){
+    if(!o||o->extensionDictionary().isNull())return Acad::eOk;
+    AcDbDictionary* dict=NULL;Acad::ErrorStatus es=acdbOpenObject(dict,o->extensionDictionary(),AcDb::kForWrite);if(es!=Acad::eOk)return es;
+    const ACHAR* keys[]={L"TVS_OFFSET_MEMBER",L"TVS_BYPASS_PARENT"};
+    for(int k=0;k<2;++k){AcDbObjectId id;if(dict->getAt(keys[k],id)!=Acad::eOk)continue;
+        if(dict->remove(keys[k])==Acad::eOk){AcDbObject* x=NULL;if(acdbOpenObject(x,id,AcDb::kForWrite)==Acad::eOk){x->erase();x->close();}}}
+    dict->close();++dataRevision;return Acad::eOk;
+}
 Acad::ErrorStatus remapClones(AcDbIdMapping& map){
     std::map<CString,CString> guids;AcDbIdMappingIter iter(map);AcDbIdPair pair;
-    WriteScope scope;
+    WriteScope scope;int plainBypass=0,plainOffset=0;Acad::ErrorStatus failed=Acad::eOk;
     for(iter.start();!iter.done();iter.next()){
         if(!iter.getMap(pair)||!pair.isCloned()||pair.key()==pair.value())continue;
         AcDbObjectPointer<AcDbObject> source(pair.key(),AcDb::kForRead);
         if(source.openStatus()!=Acad::eOk)continue;Record original;Status status=read(source.object(),original);
-        if(status==Legacy)continue;if(status!=Valid)return Acad::eInvalidInput;
-        AcDbObjectPointer<AcDbObject> dest(pair.value(),AcDb::kForWrite);if(dest.openStatus()!=Acad::eOk)return dest.openStatus();
+        const bool bypass=tvsBypassData::marked(source.object());
+        if(status==Legacy&&!bypass)continue;
+        AcDbObjectPointer<AcDbObject> dest(pair.value(),AcDb::kForWrite);if(dest.openStatus()!=Acad::eOk){failed=dest.openStatus();continue;}
+        // obilazak: the copy is plain ducts / elbows (its parent record is not copied)
+        if(bypass||status!=Valid){if(strip(dest.object())==Acad::eOk){if(bypass)++plainBypass;else ++plainOffset;}continue;}
         Record copy=original;
         if(std::fabs(tvsUnits::factor(source.object())-tvsUnits::factor(dest.object()))>1e-10){
             // Explicitly unsupported import, never silently reuse rise in mismatched units.
@@ -249,9 +264,13 @@ Acad::ErrorStatus remapClones(AcDbIdMapping& map){
         if(guids.find(original.guid)==guids.end())guids[original.guid]=newGuid();copy.guid=guids[original.guid];
         for(int j=0;j<3;++j){AcDbIdPair member;member.setKey(original.members[j]);
             copy.members[j]=(map.compute(member)&&member.isCloned())?member.value():AcDbObjectId::kNull;}
-        copy.members[copy.role]=pair.value();Acad::ErrorStatus es=write(dest.object(),copy);if(es!=Acad::eOk)return es;permitClone(pair.value());
+        copy.members[copy.role]=pair.value();Acad::ErrorStatus es=write(dest.object(),copy);
+        if(es!=Acad::eOk){if(strip(dest.object())==Acad::eOk)++plainOffset;else failed=es;continue;}
+        permitClone(pair.value());
     }
-    return Acad::eOk;
+    if(plainBypass)acutPrintf(L"\nTVS: obilazak je kopiran kao obični kanali i koljena (%d elemenata) – kopija nije sklop obilaska.",plainBypass);
+    if(plainOffset)acutPrintf(L"\nTVS: dio etaža je kopiran kao obični kanali i koljena (%d elemenata).",plainOffset);
+    return failed;
 }
 }
 #endif

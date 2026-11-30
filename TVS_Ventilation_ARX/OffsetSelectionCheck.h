@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #ifdef TVS_OFFSET_INTEGRATION
 #include "OffsetAssemblyData.h"
 #include "TVS_Pipe.h"

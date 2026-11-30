@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #ifdef TVS_OFFSET_INTEGRATION
 namespace tvsOffsetDiagnostics {
 inline void policy(){
