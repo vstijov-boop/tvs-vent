@@ -641,10 +641,98 @@ inline int relabel(Net& net,const std::set<AcDbObjectId>& written){
         if(controller.checkIfMLead(net.labels[k])&&controller.getObjectId(net.labels[k],linked)&&written.count(linked)&&controller.recalculateMleader(net.labels[k]))++labels;}
     return labels;
 }
+// Kraj mreže kod jedinice zapamćen pri TVS_PROTOK (bez ventilatora): TVS_RESETKA poslije priključenja
+// preračuna protoke od njega (korisnik 2026-12-07). Xrecord u NOD: 90 low, 90 high (handle elementa),
+// 10 tačka priključka.
+namespace unitEnd {
+inline const ACHAR* key(){return L"TVS_PROTOK_KORIJEN";}
+inline void save(AcDbDatabase* db,const AcDbObjectId& id,const tvsFlowNetwork::P& p){
+    if(!db||id.isNull())return;
+    AcDbDictionary* dict=NULL;if(db->getNamedObjectsDictionary(dict,AcDb::kForWrite)!=Acad::eOk||!dict)return;
+    AcDbXrecord* rec=NULL;AcDbObjectId rid;Acad::ErrorStatus es;
+    if(dict->getAt(key(),rid)==Acad::eOk)es=acdbOpenObject(rec,rid,AcDb::kForWrite);
+    else{rec=new AcDbXrecord;es=dict->setAt(key(),rec,rid);if(es!=Acad::eOk){delete rec;rec=NULL;}}
+    dict->close();
+    if(es!=Acad::eOk||!rec)return;
+    const AcDbHandle h=id.handle();ads_point pt={p.x,p.y,p.z};
+    resbuf* chain=acutBuildList(90,static_cast<int>(h.low()),90,static_cast<int>(h.high()),10,pt,RTNONE);
+    if(chain){rec->setFromRbChain(*chain);acutRelRb(chain);}
+    rec->close();
+}
+inline bool load(AcDbDatabase* db,AcDbObjectId& id,tvsFlowNetwork::P& p){
+    id=AcDbObjectId::kNull;if(!db)return false;
+    AcDbDictionary* dict=NULL;if(db->getNamedObjectsDictionary(dict,AcDb::kForRead)!=Acad::eOk||!dict)return false;
+    AcDbObjectId rid;const Acad::ErrorStatus found=dict->getAt(key(),rid);dict->close();if(found!=Acad::eOk)return false;
+    AcDbXrecord* rec=NULL;if(acdbOpenObject(rec,rid,AcDb::kForRead)!=Acad::eOk)return false;
+    resbuf* data=NULL;Adesk::UInt32 part[2]={0,0};int ints=0;bool point=false;
+    if(rec->rbChain(&data)==Acad::eOk)
+        for(resbuf* b=data;b;b=b->rbnext){
+            if(b->restype==90&&ints<2)part[ints++]=static_cast<Adesk::UInt32>(b->resval.rlong);
+            else if(b->restype==10){p=tvsFlowNetwork::P(b->resval.rpoint[0],b->resval.rpoint[1],b->resval.rpoint[2]);point=true;}}
+    if(data)acutRelRb(data);
+    rec->close();
+    if(ints<2||!point)return false;
+    const AcDbHandle h(part[0],part[1]);
+    return db->getAcDbObjectId(id,false,h)==Acad::eOk&&!id.isNull()&&!id.isErased();
+}
+}
+// TVS_RESETKA (korisnik 2026-12-07): poslije priključenja rešetke protoci mreže se preračunaju bez pitanja,
+// od ventilatora u mreži (strana na kojoj je rešetka) ili od kraja zapamćenog pri zadnjem TVS_PROTOK.
+// Krajnji elementi bez protoka ostaju bez protoka (bez unosa), dimenzije se ne diraju; upis je poseban
+// U korak. Vraća 1: upisano / već tačno, 0: kraj mreže nije poznat, -1: greška (poruka ispisana).
+inline bool reachesBlock(const Net& net,const tvsFlowNetwork::Result& r,const AcDbObjectId& block){
+    for(size_t i=0;i<net.real;++i)if(net.linked[i]&&net.nodes[i].id==block){const int o=pieceOf(net,r,net.owner[i]);
+        if(o>=0&&o<static_cast<int>(r.reached.size())&&r.reached[o])return true;}
+    return false;
+}
+inline int writeQuiet(AcDbDatabase* db,Net& net,const tvsFlowNetwork::Result& r,const std::vector<tvsFlowNetwork::Element>& el,const wchar_t* command,const wchar_t* from){
+    std::vector<int> change;changesOf(net,r,change);
+    if(change.empty()){acutPrintf(L"\n%ls: protoci mreže su tačni (od %ls, ukupno %.0f m³/h).",command,from,r.total);return 1;}
+    std::set<AcDbObjectId> written;if(!writeFlows(db,net,r,el,change,written))return -1;
+    const int labels=relabel(net,written);
+    acutPrintf(L"\n%ls: protoci mreže preračunati od %ls – upisano u %d elemenata, oznaka %d, ukupno %.0f m³/h (poseban U korak).",
+               command,from,static_cast<int>(written.size()),labels,r.total);
+    return 1;
+}
+inline int afterGrille(AcDbDatabase* db,const AcDbObjectId& block,const wchar_t* command){
+    if(!db)return -1;
+    const double f=tvsUnits::factor(db),tol=0.1/f;
+    Net net;if(!read(db,tol,net)){acutPrintf(L"\n%ls: crtež se ne može pročitati – protoci nisu preračunati.",command);return -1;}
+    // 1. ventilator u mreži: strana na kojoj je rešetka
+    for(size_t i=0;i<net.real;++i){int suction=-1;
+        if(net.owner[i]!=static_cast<int>(i)||!fanAt(net,static_cast<int>(i),suction)||suction<0)continue;
+        const AcDbObjectId fanId=net.nodes[i].id;
+        for(int k=0;k<2;++k){
+            FanScope scope(fanId,k==0?suction:1-suction);
+            Net side;if(!read(db,tol,side))return -1;
+            int fan=-1;for(size_t j=0;j<side.nodes.size();++j)if(side.nodes[j].id==fanId&&side.owner[j]==static_cast<int>(j))fan=static_cast<int>(j);
+            if(fan<0)continue;const int port=fanCut().port;
+            std::vector<tvsFlowNetwork::Element> el;elements(side,el);verticalJoints(side,el,tol);
+            tvsFlowNetwork::Result r=tvsFlowNetwork::solve(el,fan,port,tol);
+            if(r.error!=tvsFlowNetwork::Ok)continue;
+            equipmentFlows(side,el,r,fan,port,tol,command,true);
+            if(r.error!=tvsFlowNetwork::Ok||!reachesBlock(side,r,block))continue;
+            return writeQuiet(db,side,r,el,command,k==0?L"ventilatora (potis)":L"ventilatora (usis)");
+        }
+    }
+    // 2. kraj mreže zapamćen pri zadnjem TVS_PROTOK
+    AcDbObjectId rootId;tvsFlowNetwork::P at;
+    if(!unitEnd::load(db,rootId,at))return 0;
+    int start=-1,port=-1;if(!rootOf(net,rootId,at.x,at.y,start,port))return 0;
+    {const tvsMoveGeometry::Point& q=net.bodies[start].ports[port];if(std::hypot(q.x-at.x,q.y-at.y)>1.0/f)return 0;}   // the end moved: not trusted
+    std::vector<tvsFlowNetwork::Element> el;elements(net,el);verticalJoints(net,el,tol);
+    tvsFlowNetwork::Result r=tvsFlowNetwork::solve(el,start,port,tol);
+    if(r.error!=tvsFlowNetwork::Ok)return 0;
+    equipmentFlows(net,el,r,start,port,tol,command,true);
+    if(r.error!=tvsFlowNetwork::Ok||!reachesBlock(net,r,block))return 0;
+    if(fanIn(net,r.reached)>=0)return 0;   // a fan in the way: its sides would mix
+    return writeQuiet(db,net,r,el,command,L"kraja mreže iz zadnjeg TVS_PROTOK");
+}
 inline bool fromRoot(AcDbDatabase* db,Net& net,int root,int port,UINT sizingDialog,double& total){
     const double f=tvsUnits::factor(db),tol=0.1/f;
     std::vector<tvsFlowNetwork::Element> el;tvsFlowNetwork::Result r;
     if(!solveFrom(db,net,root,port,el,r,total))return false;
+    if(fanCut().port<0)unitEnd::save(db,net.nodes[root].id,el[root].ports[port]);   // TVS_RESETKA: protoci od ovog kraja
     std::vector<int> change;changesOf(net,r,change);
     if(change.empty()){acutPrintf(L"\nTVS_PROTOK: protoci u crtežu su već tačni.");sizes(db,net,r,el,f,tol,sizingDialog,net.nodes[root].id,el[root].ports[port]);return true;}
     {acedInitGet(0,L"Da Ne");ACHAR kw[8]=L"";wchar_t prompt[120];

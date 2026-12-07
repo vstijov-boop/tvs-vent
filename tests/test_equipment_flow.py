@@ -37,7 +37,8 @@ class EquipmentFlow(unittest.TestCase):
   self.assertIn('t->get_Form()==Form_Up',n);self.assertIn('tvsRoundElbow::ports(',n);self.assertIn('o.x=t->MiddlePoint.x;o.y=t->MiddlePoint.y;',n)
   self.assertIn('tvsEquipmentFlow::outletLevel(t->Elev,up,rc,std::fabs(t->Swectangle))',n);self.assertIn('p=nodes[at[best]].ports[1];',n)
   f=text('TVS_Ventilation_ARX/FlowCommand.h')
-  self.assertEqual(f.count('verticalJoints(net,el,tol);'),2)                 # TVS_PROTOK: start and after Primijeni
+  self.assertEqual(f.count('verticalJoints(net,el,tol);'),3)                 # TVS_PROTOK: start and after Primijeni; TVS_RESETKA: afterGrille
+  self.assertIn('verticalJoints(side,el,tol);',f)                           # TVS_RESETKA: strana ventilatora
   for c in ('PressureCommand.h','DpdExportCommand.h'):
    t=text('TVS_Ventilation_ARX/'+c);self.assertIn('tvsFlow::verticalJoints(net,el,tol);',t);self.assertIn('tvsFlow::rootOf(net,pickedId,w[0],w[1],root,port)',t)
  def test_bottom_split(self):   # resetka na dnu: the duct split for the calculations only

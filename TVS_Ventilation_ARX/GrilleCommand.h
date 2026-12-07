@@ -11,11 +11,17 @@
 //    napolje, geometry/GrilleConnect.h); zapis: 1 priključak na kraju ogranka (mount AtEnd).
 //  - Dno + direktno: ništa se ne crta; zapis mount Bottom, priključak = projekcija sredine bloka na
 //    osu kanala, dimenzija priključka = dimenzija iz dijaloga.
+// Protoci (korisnik 2026-12-07): poslije priključenja protoci mreže se preračunaju od ventilatora u
+// mreži ili od kraja zapamćenog pri zadnjem TVS_PROTOK (tvsFlow::afterGrille, poseban U korak). Kad
+// kraj mreže nije poznat, Lijevo / Desno: komad kanala prema jedinici (strana susjeda sa većim
+// protokom) i T komad dobijaju stari protok + protok rešetke, drugi komad stari protok, ogranak
+// protok rešetke; ostatak mreže tek TVS_PROTOK. Ranije: oba komada i T komad sa starim protokom.
 // Geometrija i provjera: geometry/GrilleConnect.h (test tests/test_grille_connect.cpp). Sve u jednoj
 // transakciji (tvsAction::Transaction) poslije provjere upisivosti (tvsAction::writable): jedan UNDO
 // korak, sve ili ništa. Vrsta / model / opis iz ranijeg zapisa bloka ili iz podrazumijevanog zapisa
 // za naziv bloka (tvsEquipmentStore::readDefault), inače Rešetka.
 #include "EquipmentLinkCommand.h"
+#include "FlowCommand.h"
 #include "TeeNeighbours.h"
 #include "ActionTransaction.h"
 #include "EquipmentStore.h"
@@ -269,6 +275,23 @@ inline const wchar_t* removePrevious(tvsAction::Transaction& tx,const Previous& 
     for(int k=0;k<3;++k)if(!gone[k].isNull()){AcDbObject* o=tx.open(gone[k],AcDb::kForWrite);if(!o||o->erase()!=Acad::eOk)return L"stari T komad / ogranak se ne može obrisati";}
     return NULL;
 }
+// Protok TVS elementa (ne ovog kanala ni starog priključka) sa priključkom u tački; -1 kad ga nema.
+inline double neighbourFlow(const tvsEquipmentLinkCmd::Scene& scene,const AcDbObjectId& self,const Previous& prev,const AcGePoint3d& at,double tol){
+    double q=-1;
+    for(size_t k=0;k<scene.nodes.size();++k){const tvsMove::Node& n=scene.nodes[k];
+        if(n.id==self||(prev.ok&&(n.id==prev.stub||n.id==prev.out||n.id==prev.tee)))continue;
+        bool touches=false;for(size_t p=0;p<n.ports.size()&&!touches;++p)touches=std::hypot(n.ports[p].x-at.x,n.ports[p].y-at.y)<=tol;
+        if(!touches)continue;
+        AcDbObjectPointer<AcDbEntity> e(n.id,AcDb::kForRead);if(e.openStatus()!=Acad::eOk)continue;
+        if(TVS_Entity* t=TVS_Entity::cast(e.object())){const double v=t->get_Flow();if(v>q)q=v;}}
+    return q;
+}
+// Poslije upisa priključka: protoci mreže (tvsFlow::afterGrille); local: lokalna ispravka urađena.
+inline void flowsAfter(AcDbDatabase* db,const AcDbObjectId& block,bool local){
+    const int k=tvsFlow::afterGrille(db,block,L"TVS_RESETKA");
+    if(k==0)acutPrintf(local?L"\nTVS_RESETKA: protok rešetke dodat na komad kanala prema jedinici i T komad; ostatak mreže nije preračunat (nema ventilatora ni zapamćenog kraja mreže) – pokrenite TVS_PROTOK."
+                            :L"\nTVS_RESETKA: protoci mreže nisu preračunati (nema ventilatora ni zapamćenog kraja mreže) – pokrenite TVS_PROTOK.");
+}
 inline void execute(UINT idd,double collar){
     AcDbDatabase* db=acdbHostApplicationServices()->workingDatabase();if(!db)return;
     const double f=tvsUnits::factor(db);
@@ -374,6 +397,7 @@ inline void execute(UINT idd,double collar){
         CString neck;if(dg.round)neck.Format(L"Ø%.0f",dg.aMm);else neck.Format(L"%.0f×%.0f",dg.aMm,dg.bMm);
         acutPrintf(L"\nTVS_RESETKA: rešetka „%ls“ povezana na dnu kanala %ls (priključak %ls mm, %.0f mm od početka kanala); ništa nije nacrtano.",
             name.c_str(),size.GetString(),neck.GetString(),p.t*f);
+        flowsAfter(db,blockId,false);
         return;
     }
     if(atEnd){   // ---- Kraj kanala: end duct to the given length, block on the end facing outward ----
@@ -398,8 +422,9 @@ inline void execute(UINT idd,double collar){
             if(tvsEquipmentStore::write(ref,rec)!=Acad::eOk){failed=L"zapis opreme nije upisan";break;}
         }while(false);
         if(failed||!tx.commit()){acutPrintf(L"\nTVS_RESETKA: %ls. Ništa nije promijenjeno.",failed?failed:L"transakcija nije završena");return;}
-        acutPrintf(L"\nTVS_RESETKA: rešetka „%ls“ priključena na kraj kanala %ls (U vraća sve).",name.c_str(),size.GetString());
+        acutPrintf(L"\nTVS_RESETKA: rešetka „%ls“ priključena na kraj kanala %ls (U vraća priključenje).",name.c_str(),size.GetString());
         if(want>0)acutPrintf(L"\n  Kanal do rešetke: %.0f mm.",c.stub*f);
+        flowsAfter(db,blockId,false);
         return;
     }
     const gc::Layout y=gc::layout(duct,p,c,o);
@@ -407,6 +432,11 @@ inline void execute(UINT idd,double collar){
     rec.mount=tvsEquipment::AtEnd;rec.round=dg.round;rec.a=dg.aMm;rec.b=dg.round?0:dg.bMm;rec.neckA=rec.neckB=0;rec.neckRound=false;
     {tvsEquipment::Port& q=rec.port[0];q.x=y.stubEnd.x;q.y=y.stubEnd.y;q.z=elev;q.dx=-y.outward.x;q.dy=-y.outward.y;}   // dir: out of the block, into the stub
     const double tol=0.5/f;
+    // protok: strana jedinice po susjedima (protok raste prema jedinici), samo kad se kanal dijeli
+    const double qGrille=rec.qTerminal>0?rec.qTerminal:0;int unitSide=-1;   // 0: prema FirstPoint, 1: prema LastPoint
+    if(y.fit==gc::Split&&qGrille>0){
+        const double atFirst=neighbourFlow(scene,ductId,prev,first,1.0/f),atLast=neighbourFlow(scene,ductId,prev,last,1.0/f);
+        if(atFirst>atLast+1e-6)unitSide=0;else if(atLast>atFirst+1e-6)unitSide=1;}
     tvsAction::Transaction tx;if(!tx.good()){acutPrintf(L"\nTVS_RESETKA: transakcija nije pokrenuta. Ništa nije promijenjeno.");return;}
     const wchar_t* failed=NULL;
     do{
@@ -416,9 +446,10 @@ inline void execute(UINT idd,double collar){
         const double z=d->LastPoint.z;
         const AcGePoint3d runStart(y.runStart.x,y.runStart.y,d->FirstPoint.z),runEnd(y.runEnd.x,y.runEnd.y,z),
                           branchPort(y.branchPort.x,y.branchPort.y,z),stubEnd(y.stubEnd.x,y.stubEnd.y,z);
+        TVS_Pipe* rest=NULL;
         if(y.fit==gc::Split){
             // the duct after the T komad: a new piece with all properties of the duct (as TVS_OPREMA cuts)
-            TVS_Pipe* rest=tvsEquipmentLinkCmd::newPiece(d,runEnd);AcDbObjectId restId;
+            rest=tvsEquipmentLinkCmd::newPiece(d,runEnd);AcDbObjectId restId;
             if(!tx.append(space,rest,restId)){failed=L"kanal iza T komada nije napravljen";break;}
             if(resbuf* x=d->xData(NULL)){const Acad::ErrorStatus es=rest->setXData(x);acutRelRb(x);if(es!=Acad::eOk){failed=L"svojstva kanala nisu prenesena";break;}}
             rest->recordGraphicsModified();
@@ -438,6 +469,9 @@ inline void execute(UINT idd,double collar){
         w->Wipeout=d->Wipeout;w->WipeoutLength=d->WipeoutLength;w->Grani=d->Grani;
         w->setDatabaseDefaults(d->database());w->setPropertiesFrom(d);w->setLineWeight(d->lineWeight());
         AcDbObjectId teeId;if(!tx.append(space,w,teeId)){failed=L"T komad nije napravljen";break;}
+        if(rest&&unitSide>=0){   // stari protok F: komad prema jedinici i T komad F + q, drugi komad F
+            const double F=d->Flow;w->Flow=F+qGrille;
+            if(unitSide==0){d->Flow=F+qGrille;rest->Flow=F;}else{rest->Flow=F+qGrille;d->Flow=F;}}
         if(y.teeType==tvsTee::Tap){
             tvsTeeData::Record r;r.type=tvsTee::Tap;r.l=y.lengthPl;r.second=y.cone;r.radius2=o.margin;
             if(tvsTeeData::write(w,r)!=Acad::eOk){failed=L"tip štucne nije upisan";break;}}
@@ -451,7 +485,7 @@ inline void execute(UINT idd,double collar){
             failed=L"priključci T komada ne odgovaraju kanalu";break;}}
         // the stub: straight duct of the branch size, same level as the duct
         TVS_Pipe* s=tvsEquipmentLinkCmd::newPiece(d,branchPort);
-        s->LastPoint=stubEnd;s->SizeA=c.a;s->SizeB=c.round?0:c.b;s->ThisRound=c.round;s->Flow=0;
+        s->LastPoint=stubEnd;s->SizeA=c.a;s->SizeB=c.round?0:c.b;s->ThisRound=c.round;s->Flow=qGrille;
         AcDbObjectId stubId;if(!tx.append(space,s,stubId)){failed=L"ogranak nije napravljen";break;}
         s->recordGraphicsModified();
         // the block: base point on the stub end, local -y outward (attributes follow transformBy)
@@ -466,8 +500,9 @@ inline void execute(UINT idd,double collar){
     if(failed||!tx.commit()){acutPrintf(L"\nTVS_RESETKA: %ls. Ništa nije promijenjeno.",failed?failed:L"transakcija nije završena");return;}
     CString branch;if(dg.round)branch.Format(L"Ø%.0f",dg.aMm);else branch.Format(L"%.0f×%.0f",dg.aMm,dg.bMm);
     const wchar_t* how=c.method==gc::Tee?L"ravni T komad (TK0)":c.method==gc::Cone?L"konusna štucna SR5-12":dg.round?L"štucna SR5-11":L"štucna SR5-3";
-    acutPrintf(L"\nTVS_RESETKA: rešetka „%ls“ priključena %ls na kanal %ls – %ls, ogranak %ls mm dužine %.0f mm; blok na kraju ogranka (U vraća sve).",
+    acutPrintf(L"\nTVS_RESETKA: rešetka „%ls“ priključena %ls na kanal %ls – %ls, ogranak %ls mm dužine %.0f mm; blok na kraju ogranka (U vraća priključenje).",
         name.c_str(),c.side==gc::Left?L"lijevo":L"desno",size.GetString(),how,branch.GetString(),dg.lengthMm);
     if(y.fit!=gc::Split)acutPrintf(L"\n  T komad je na slobodnom kraju kanala: kanal završava na ulazu T komada, prolazni izlaz ostaje slobodan (čep).");
+    flowsAfter(db,blockId,unitSide>=0);
 }
 }
