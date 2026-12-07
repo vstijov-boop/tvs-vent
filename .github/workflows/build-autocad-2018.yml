@@ -6,6 +6,7 @@ on:
     branches: [master, razvoj-tkomad, razvoj-protoci]
     paths:
       - '.github/workflows/build-autocad-2018.yml'
+      - 'tools/cuix_png_to_bmp.py'
       - 'TVS_Ventilation_ARX/**'
       - 'TVS_Ventilation_DBX/**'
       - 'geometry/**'
@@ -126,6 +127,14 @@ jobs:
         run: |
           & $env:TVS_MSBUILD 'TVS_Ventilation 2018ci.sln' /m /t:Build /p:TVSBypassPreview=true /p:TVSOffsetIntegration=true /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.17763.0 /bl:build-logs/build.binlog /fl '/flp:logfile=build-logs/build.log;verbosity=normal'
           if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE. See build.log." }
+      - name: Menus for AutoCAD 2018 (PNG icons to BMP)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet pillow
+          if ($LASTEXITCODE -ne 0) { throw 'pillow install failed' }
+          python tools/cuix_png_to_bmp.py Installer/TVS_VENT/TVS_VENT.cuix Installer/TVS_TOOLS/TVS_TOOLS.cuix
+          if ($LASTEXITCODE -ne 0) { throw 'cuix PNG to BMP failed' }
+
       - name: Package new binaries and translated menus
         run: |
           $ErrorActionPreference = 'Stop'
