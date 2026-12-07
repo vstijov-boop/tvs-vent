@@ -87,6 +87,9 @@ cuix.write_bytes(buf.getvalue())
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location('ribbon_layout', root/'tools'/'ribbon_layout.py')
 rl = importlib.util.module_from_spec(spec); spec.loader.exec_module(rl); rl.main()
+# every image needs its Relationship in _rels/.rels (AutoCAD 2018 shows no icon without it)
+spec = importlib.util.spec_from_file_location('cuix_image_rels', root/'tools'/'cuix_image_rels.py')
+ir = importlib.util.module_from_spec(spec); spec.loader.exec_module(ir); ir.fix(cuix)
 with zipfile.ZipFile(cuix) as z:
     assert z.testzip() is None
     for n in z.namelist():
